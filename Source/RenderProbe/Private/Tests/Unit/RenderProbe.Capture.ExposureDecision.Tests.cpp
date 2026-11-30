@@ -189,7 +189,7 @@ TEST_CLASS(RenderProbeExposureResolution, "RenderProbe.Unit.Capture")
 			ASSERT_THAT(IsTrue(Resolved.HasValue()));
 			ASSERT_THAT(IsTrue(Resolved.GetValue().Source == ERenderProbeExposureSource::Profile));
 			ASSERT_THAT(IsTrue(Resolved.GetValue().PostProcess.AutoExposureMethod == AEM_Basic));
-			ASSERT_THAT(AreEqual(ProfileBias, Resolved.GetValue().PostProcess.AutoExposureBias));
+			ASSERT_THAT(IsTrue(Resolved.GetValue().PostProcess.AutoExposureBias == ProfileBias));
 			ASSERT_THAT(IsFalse(Resolved.GetValue().PostProcess.bOverride_AutoExposureApplyPhysicalCameraExposure));
 		}
 	}
