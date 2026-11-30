@@ -1,7 +1,9 @@
 // Copyright 2026 Jeonghyeon Ha. All Rights Reserved.
 
+#include "MaterialDomain.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialInstanceConstant.h"
+#include "RenderProbeDiagnostic.h"
 #include "RenderProbeJob.h"
 #include "RenderProbeResult.h"
 #include "RenderProbeRunner.h"
@@ -23,6 +25,8 @@ static constexpr const TCHAR* SwitchOffLabel = TEXT("switchOff");
 static constexpr const TCHAR* BrokenLabel = TEXT("broken");
 static constexpr const TCHAR* MaterialCompileFailureLog = TEXT("Failed to compile Material");
 static constexpr const TCHAR* MissingTextureLog = TEXT("Missing input texture");
+static constexpr const TCHAR* EngineDefaultLabel = TEXT("engineDefault");
+static constexpr const TCHAR* StatsNotMeasuredLog = TEXT("No statistics were measured");
 static constexpr int32 IgnoreAnyOccurrences = -1;
 
 static bool HaveSameStatistics(const FRenderProbeMaterialStats& A, const FRenderProbeMaterialStats& B)
@@ -112,6 +116,33 @@ TEST_CLASS(RenderProbeMaterialStats, "RenderProbe.Integration.Stats")
 		ASSERT_THAT(IsTrue(Item.Diagnostics[0].Kind == ERenderProbeDiagnosticKind::CompileError));
 		ASSERT_THAT(AreEqual(FString(BrokenLabel), Item.Diagnostics[0].Slot));
 		ASSERT_THAT(IsFalse(Item.Diagnostics[0].Detail.IsEmpty()));
+	}
+
+	TEST_METHOD(ProcessThatNeverRendersReportsOneRenderingUnavailableForStats)
+	{
+		if (!RenderProbeTestRhi::CanNeverRender(*TestRunner))
+		{
+			return;
+		}
+		TestRunner->AddExpectedMessagePlain(StatsNotMeasuredLog, ELogVerbosity::Error, EAutomationExpectedMessageFlags::Contains, 1);
+
+		TMap<FString, FString> Materials;
+		Materials.Add(EngineDefaultLabel, UMaterial::GetDefaultMaterial(MD_Surface)->GetPathName());
+		const FRenderProbeResult Result = RunStatsOnly(MoveTemp(Materials));
+
+		ASSERT_THAT(IsFalse(Result.bOk));
+		const TArray<FRenderProbeDiagnostic> RenderingUnavailable = Result.Diagnostics.FilterByPredicate([](const FRenderProbeDiagnostic& Diagnostic)
+		{
+			return Diagnostic.Kind == ERenderProbeDiagnosticKind::RenderingUnavailable;
+		});
+		ASSERT_THAT(AreEqual(1, RenderingUnavailable.Num()));
+		ASSERT_THAT(AreEqual(1, Result.Items.Num()));
+		const FRenderProbeItemResult& Item = Result.Items[0];
+		ASSERT_THAT(IsTrue(Item.Stats.IsEmpty()));
+		ASSERT_THAT(IsFalse(Item.Diagnostics.ContainsByPredicate([](const FRenderProbeDiagnostic& Diagnostic)
+		{
+			return Diagnostic.Kind == ERenderProbeDiagnosticKind::StatsUnavailable;
+		})));
 	}
 };
 

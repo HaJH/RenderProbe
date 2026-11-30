@@ -11,14 +11,14 @@ enum class ERenderProbeDiagnosticKind : uint8
 {
 	InvalidJob UMETA(ToolTip = "The job is malformed: profile has both or neither of asset and settings, a name breaks the naming rules or is duplicated, a comparison refers to a missing subject, a subject without a mesh has stats off, a resolution axis is not positive, timeSeconds is negative or not finite, a fitBounds camera's fov is outside (0, 180), or output paths collide. Nothing is rendered."),
 	Nondeterministic UMETA(ToolTip = "Two captures for a comparison were not similar under that comparison's tolerance. Only that comparison and camera get no verdict; detail names both."),
-	StatsUnavailable UMETA(ToolTip = "The material resource or shader map needed for statistics does not exist."),
+	StatsUnavailable UMETA(ToolTip = "In a process that can render, the statistics of one slot could not be measured: the slot has no material, or that material's resource or shader map does not exist. Reported on that subject's slot."),
 	OutputFailed UMETA(ToolTip = "An output could not be produced. Reading the render target or writing a PNG is reported on that subject; writing a difference image is reported at the top level; writing result.json is reported at the top level and appears only in the returned result. detail holds the path and the failed step."),
 	MissingAsset UMETA(ToolTip = "A mesh, material, level or profile path does not resolve to an asset."),
 	CompileError UMETA(ToolTip = "Shader compilation failed. detail holds the compiler errors."),
 	DefaultMaterial UMETA(ToolTip = "After waiting, a slot still renders with the engine default material."),
 	Timeout UMETA(ToolTip = "Waiting for shader compilation or streaming passed the time limit."),
 	UnsupportedLevel UMETA(ToolTip = "An environment level is a world partition map."),
-	RenderingUnavailable UMETA(ToolTip = "The job has subjects to capture but the process cannot render: it is a commandlet started without -AllowCommandletRendering, or its preview world has no render scene (no RHI). No subject is captured; statistics are still measured. Reported at the top level."),
+	RenderingUnavailable UMETA(ToolTip = "The process cannot render, which captures and statistics both need. Captures: the job has subjects to capture but the process is a commandlet started without -AllowCommandletRendering, or its preview world has no render scene (no RHI); no subject is captured. Statistics: an item has stats on but the process never renders (a commandlet without -AllowCommandletRendering, or no RHI), so no material resources exist; no statistics are measured. Each case is reported once at the top level."),
 };
 
 USTRUCT(BlueprintType, meta = (ToolTip = "One diagnostic."))

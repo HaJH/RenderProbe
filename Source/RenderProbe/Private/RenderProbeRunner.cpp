@@ -18,6 +18,7 @@
 #include "MaterialShared.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialInterface.h"
+#include "Misc/App.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Optional.h"
 #include "Misc/PackageName.h"
@@ -304,6 +305,15 @@ FRenderProbeResult URenderProbeRunner::Run(const FRenderProbeJob& Job)
 	}
 	RenderProbeRunnerLocal::CompareCaptures(Job, RepeatPathsByCapture, Result);
 	RenderProbeRunnerLocal::DeleteRepeatCaptures(RepeatPathsByCapture);
+
+	const bool bAnyStats = Algo::AnyOf(Job.Items, [](const FRenderProbeItem& Item) { return Item.bStats; });
+	if (bAnyStats && !FApp::CanEverRender())
+	{
+		RenderProbeRunnerLocal::ReportRenderingUnavailable(FString::Printf(
+			TEXT("material statistics need a process that can render; this process never renders, so the engine creates no material resources. In a commandlet, add %s to the command line; a process without an RHI cannot measure statistics. No statistics were measured"),
+			RenderProbeCommandLineSwitches::AllowCommandletRendering), Result);
+		return Finish(Job.OutputDir, MoveTemp(Result));
+	}
 
 	for (int32 PlanIndex = 0; PlanIndex < Plans.Num(); ++PlanIndex)
 	{
