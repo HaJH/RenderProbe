@@ -2,13 +2,18 @@
 
 #include "RenderProbeStage.h"
 
+#include "Components/ActorComponent.h"
+#include "Components/DecalComponent.h"
 #include "Components/DirectionalLightComponent.h"
+#include "Components/LightComponent.h"
+#include "Components/PrimitiveComponent.h"
 #include "Components/SceneCaptureComponent2D.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/SkyAtmosphereComponent.h"
 #include "Components/SkyLightComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/LevelStreamingDynamic.h"
+#include "Engine/Scene.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/TextureCube.h"
@@ -16,10 +21,13 @@
 #include "Engine/World.h"
 #include "ImageCore.h"
 #include "ImageUtils.h"
+#include "Interfaces/Interface_PostProcessVolume.h"
+#include "Materials/MaterialInterface.h"
 #include "PreviewScene.h"
 #include "RenderProbeJob.h"
 #include "SceneInterface.h"
 #include "UObject/Package.h"
+#include "UObject/UObjectIterator.h"
 
 namespace RenderProbeStageLocal
 {
@@ -49,6 +57,11 @@ namespace RenderProbeStageLocal
 		return Component;
 	}
 
+	static bool IsRegisteredIn(const UActorComponent& Component, const UWorld& World)
+	{
+		return Component.IsRegistered() && Component.GetWorld() == &World;
+	}
+
 	static void MakeOpaque(FImage& Image)
 	{
 		Image.ChangeFormat(ERawImageFormat::BGRA8, EGammaSpace::sRGB);
@@ -59,7 +72,8 @@ namespace RenderProbeStageLocal
 	}
 }
 
-FRenderProbeStage::FRenderProbeStage(const FRenderProbeProfileSettings& Settings, const FRenderProbeStageAssets& Assets, const FIntPoint InResolution)
+FRenderProbeStage::FRenderProbeStage(const FRenderProbeProfileSettings& Settings, const FRenderProbeStageAssets& Assets, const FIntPoint InResolution,
+	const double TimeSeconds)
 	: CaptureSetup(RenderProbeCaptureSetup::Make(Settings))
 	, SubjectTransform(Settings.SubjectTransform.Rotation, Settings.SubjectTransform.Location)
 	, Resolution(InResolution)
@@ -69,6 +83,12 @@ FRenderProbeStage::FRenderProbeStage(const FRenderProbeProfileSettings& Settings
 		.SetForceMipsResident(true)
 		.SetTransactional(false)
 		.AllowLumenPrimitiveTrackingInPreviewWorld(CaptureSetup.bUsesLumen));
+
+	/** The preview world never ticks, so the time set here is the time every capture of this stage renders with. */
+	UWorld* World = Scene->GetWorld();
+	World->TimeSeconds = TimeSeconds;
+	World->UnpausedTimeSeconds = TimeSeconds;
+	World->RealTimeSeconds = TimeSeconds;
 
 	RenderTarget.Reset(NewObject<UTextureRenderTarget2D>(GetTransientPackage()));
 	RenderTarget->RenderTargetFormat = RTF_RGBA8_SRGB;
@@ -171,6 +191,62 @@ TArray<FString> FRenderProbeStage::StreamLevels(const TArray<FRenderProbeStageLe
 
 	World->FlushLevelStreaming(EFlushLevelStreamingType::Full);
 	return FailedLevels;
+}
+
+TArray<UMaterialInterface*> FRenderProbeStage::CollectSceneMaterials() const
+{
+	const UWorld* World = Scene->GetWorld();
+	TArray<UMaterialInterface*> Materials;
+	const auto AddMaterial = [&Materials](UMaterialInterface* Material)
+	{
+		if (Material)
+		{
+			Materials.AddUnique(Material);
+		}
+	};
+	const auto AddBlendables = [&AddMaterial](const FPostProcessSettings& PostProcess)
+	{
+		for (const FWeightedBlendable& Blendable : PostProcess.WeightedBlendables.Array)
+		{
+			AddMaterial(Cast<UMaterialInterface>(Blendable.Object));
+		}
+	};
+
+	for (const UPrimitiveComponent* Primitive : TObjectRange<UPrimitiveComponent>())
+	{
+		if (RenderProbeStageLocal::IsRegisteredIn(*Primitive, *World))
+		{
+			TArray<UMaterialInterface*> UsedMaterials;
+			Primitive->GetUsedMaterials(UsedMaterials);
+			for (UMaterialInterface* Material : UsedMaterials)
+			{
+				AddMaterial(Material);
+			}
+		}
+	}
+	for (const UDecalComponent* Decal : TObjectRange<UDecalComponent>())
+	{
+		if (RenderProbeStageLocal::IsRegisteredIn(*Decal, *World))
+		{
+			AddMaterial(Decal->GetDecalMaterial());
+		}
+	}
+	for (const ULightComponent* Light : TObjectRange<ULightComponent>())
+	{
+		if (RenderProbeStageLocal::IsRegisteredIn(*Light, *World))
+		{
+			AddMaterial(Light->LightFunctionMaterial);
+		}
+	}
+	for (const IInterface_PostProcessVolume& Volume : World->GetPostProcessVolumeIterator())
+	{
+		if (const FPostProcessSettings* PostProcess = Volume.GetProperties().Settings)
+		{
+			AddBlendables(*PostProcess);
+		}
+	}
+	AddBlendables(CaptureSetup.PostProcess);
+	return Materials;
 }
 
 void FRenderProbeStage::UpdateEnvironmentCaptures()

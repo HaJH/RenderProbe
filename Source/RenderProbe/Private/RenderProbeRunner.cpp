@@ -43,6 +43,7 @@ namespace RenderProbeRunnerLocal
 	static constexpr const TCHAR* WriteResultStep = TEXT("writing result.json");
 	static constexpr const TCHAR* RepeatCapturePrefix = TEXT("RenderProbeRepeat-");
 	static constexpr const TCHAR* RepeatCaptureExtension = TEXT(".png");
+	static constexpr const TCHAR* SceneMaterialPathSeparator = TEXT(", ");
 
 	static bool CanRenderInThisProcess()
 	{
@@ -231,6 +232,33 @@ namespace RenderProbeRunnerLocal
 			}
 		}
 		return bAnyStillCompiling;
+	}
+
+	static void WaitForSceneMaterials(const TArray<UMaterialInterface*>& SceneMaterials, const double WaitDeadline, FRenderProbeResult& OutResult)
+	{
+		TArray<FMaterialResource*> Resources;
+		for (UMaterialInterface* Material : SceneMaterials)
+		{
+			AddResource(Material, Resources);
+		}
+		const TSet<const FMaterialResource*> StillCompiling = RenderProbeCompilationWait::WaitForMaterials(Resources, WaitDeadline);
+		if (StillCompiling.IsEmpty())
+		{
+			return;
+		}
+
+		TArray<FString> StillCompilingPaths;
+		for (UMaterialInterface* Material : SceneMaterials)
+		{
+			const FMaterialResource* Resource = RenderProbeMaterialStats::FindResource(Material);
+			if (Resource && StillCompiling.Contains(Resource))
+			{
+				StillCompilingPaths.Add(Material->GetPathName());
+			}
+		}
+		OutResult.Diagnostics.Add(FRenderProbeDiagnostic::Make(ERenderProbeDiagnosticKind::Timeout, FString(),
+			FString::Printf(TEXT("scene materials were still compiling when the wait limit passed; the scene was captured as it was: %s"),
+				*FString::Join(StillCompilingPaths, SceneMaterialPathSeparator))));
 	}
 }
 
@@ -426,7 +454,7 @@ void URenderProbeRunner::CaptureItems(const FRenderProbeJob& Job, const FRenderP
 		return;
 	}
 
-	FRenderProbeStage Stage(Settings, Assets, Job.Resolution);
+	FRenderProbeStage Stage(Settings, Assets, Job.Resolution, Job.TimeSeconds);
 	if (!Stage.HasRenderScene())
 	{
 		RenderProbeRunnerLocal::ReportRenderingUnavailable(
@@ -438,6 +466,7 @@ void URenderProbeRunner::CaptureItems(const FRenderProbeJob& Job, const FRenderP
 		OutResult.Diagnostics.Add(FRenderProbeDiagnostic::Make(ERenderProbeDiagnosticKind::MissingAsset, FString(),
 			FString::Printf(TEXT("environment level '%s' could not be streamed"), *FailedLevel)));
 	}
+	RenderProbeRunnerLocal::WaitForSceneMaterials(Stage.CollectSceneMaterials(), WaitDeadline, OutResult);
 	if (!RenderProbeCompilationWait::WaitForAllAssets(WaitDeadline))
 	{
 		OutResult.Diagnostics.Add(FRenderProbeDiagnostic::Make(ERenderProbeDiagnosticKind::Timeout, FString(),

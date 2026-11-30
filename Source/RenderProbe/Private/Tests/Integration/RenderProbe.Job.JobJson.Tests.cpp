@@ -20,6 +20,7 @@ static constexpr const TCHAR* SourceJobJson = TEXT(R"json({
 	"outputDir": "C:/RenderProbeOut",
 	"resolution": { "x": 512, "y": 256 },
 	"waitTimeoutSeconds": 30,
+	"timeSeconds": 2.5,
 	"cameras": [
 		{ "name": "front", "mode": "FitBounds", "yaw": 15, "pitch": -5, "fov": 30 },
 		{ "name": "top", "mode": "Explicit", "location": { "x": 0, "y": 0, "z": 500 }, "rotation": { "pitch": -90, "yaw": 0, "roll": 0 } }
@@ -49,6 +50,8 @@ TEST_CLASS(RenderProbeJobJson, "RenderProbe.Integration.Job")
 
 		const FString Exported = RenderProbeJson::JobToJsonString(Parsed);
 		ASSERT_THAT(IsTrue(Exported.Contains(TEXT("\"outputDir\""), ESearchCase::CaseSensitive)));
+		ASSERT_THAT(IsTrue(Exported.Contains(TEXT("\"timeSeconds\""), ESearchCase::CaseSensitive)));
+		ASSERT_THAT(IsNear(2.5, Parsed.TimeSeconds, Tolerance));
 
 		FRenderProbeJob RoundTripped;
 		ASSERT_THAT(IsTrue(RenderProbeJson::JobFromJsonString(Exported, RoundTripped, Error)));
@@ -64,6 +67,7 @@ TEST_CLASS(RenderProbeJobJson, "RenderProbe.Integration.Job")
 		ASSERT_THAT(AreEqual(FString(TEXT("C:/RenderProbeOut")), RoundTripped.OutputDir));
 		ASSERT_THAT(IsTrue(RoundTripped.Resolution == FIntPoint(512, 256)));
 		ASSERT_THAT(IsNear(30.0, RoundTripped.WaitTimeoutSeconds, Tolerance));
+		ASSERT_THAT(IsNear(2.5, RoundTripped.TimeSeconds, Tolerance));
 
 		ASSERT_THAT(AreEqual(2, RoundTripped.Cameras.Num()));
 		ASSERT_THAT(AreEqual(FString(TEXT("front")), RoundTripped.Cameras[0].Name));

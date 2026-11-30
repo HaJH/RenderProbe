@@ -41,6 +41,23 @@ Exit codes:
 | 1 | The job ran but the result is not ok (diagnostics or dissimilar comparisons); this includes a job file that cannot be read or parsed |
 | 2 | Nothing ran: missing or invalid arguments, or the schema file could not be written |
 
+## Material time
+
+`timeSeconds` is a job field (default `0`). Every capture of the job renders with this value as the time materials read: the game time and the real time of the `Time` material expression, in seconds. A job never advances time, so an animated material is captured at one fixed moment. To capture a different moment of a moving material (a panner, a pulse, a flipbook), run the job again with another `timeSeconds`. The value must be finite and not negative; otherwise the job is rejected with an `InvalidJob` diagnostic. The time applies only to the job's own preview world and changes no process-wide state.
+
+## What a job waits for before capturing
+
+Before the first capture, the plugin waits for shader compilation to finish:
+
+- the materials of every subject (`items`), and
+- every other material the scene draws: the rig floor, the actors of streamed environment levels, decals, light functions, and post process materials of the world's volumes and of the profile.
+
+Both waits share one limit, `waitTimeoutSeconds`. A subject whose materials are still compiling at the limit is not captured and gets a `Timeout` diagnostic. If scene materials are still compiling at the limit, the result gets one `Timeout` diagnostic that lists them, and the captures go ahead with the scene as it is.
+
+## Repeatability
+
+Running the same job twice gives the same pixels, with one exception: Lumen and other stochastic lighting and shadowing effects can differ slightly from run to run. For pixel-exact comparisons, use a profile with Lumen turned off, and run the job twice first to confirm that the lighting of the scene itself repeats.
+
 ## Status
 
 Under development. This version is a skeleton: the modules load but provide no functionality yet.

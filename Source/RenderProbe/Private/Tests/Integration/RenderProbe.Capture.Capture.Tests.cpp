@@ -5,15 +5,22 @@
 #include "ImageCore.h"
 #include "ImageUtils.h"
 #include "Materials/Material.h"
+#include "Materials/MaterialInterface.h"
 #include "Math/Color.h"
+#include "Math/Rotator.h"
+#include "Math/Vector.h"
 #include "RenderProbeDiagnostic.h"
 #include "RenderProbeJob.h"
 #include "RenderProbeOutputPaths.h"
+#include "RenderProbeProfileSettings.h"
 #include "RenderProbeResult.h"
 #include "RenderProbeRunner.h"
+#include "Tests/Support/RenderProbeTestFloor.h"
 #include "Tests/Support/RenderProbeTestMaterials.h"
 #include "Tests/Support/RenderProbeTestOutputDir.h"
 #include "Tests/Support/RenderProbeTestRhi.h"
+#include "UObject/SoftObjectPath.h"
+#include "UObject/SoftObjectPtr.h"
 #include "UObject/StrongObjectPtr.h"
 
 #if WITH_AUTOMATION_TESTS
@@ -37,6 +44,13 @@ static constexpr float CameraPitch = -20.f;
 static constexpr float LightPitch = -30.f;
 static constexpr float FirstLightYaw = 0.f;
 static constexpr float SecondLightYaw = 90.f;
+static constexpr double EarlierTimeSeconds = 0.25;
+static constexpr double LaterTimeSeconds = 0.5;
+/** Looks straight down at the floor far enough from the cube at the origin that only the floor is in view. */
+static constexpr double FloorCameraX = 600.0;
+static constexpr double FloorCameraZ = 200.0;
+static constexpr float StraightDownPitch = -90.f;
+static constexpr int32 MinDominantChannelLead = 64;
 
 static FRenderProbeJob MakeCubeJob(const FString& OutputDir, const UMaterialInterface* Material)
 {
@@ -73,6 +87,27 @@ static const FString* FindCapture(const FRenderProbeResult& Result)
 static bool HaveSamePixels(const FImage& A, const FImage& B)
 {
 	return A.SizeX == B.SizeX && A.SizeY == B.SizeY && A.Format == B.Format && A.RawData == B.RawData;
+}
+
+static bool LoadCaptures(const FRenderProbeResult& First, const FRenderProbeResult& Second, FImage& OutFirst, FImage& OutSecond)
+{
+	const FString* FirstPath = FindCapture(First);
+	const FString* SecondPath = FindCapture(Second);
+	return FirstPath && SecondPath && FImageUtils::LoadImage(**FirstPath, OutFirst) && FImageUtils::LoadImage(**SecondPath, OutSecond);
+}
+
+static FRenderProbeJob MakeFloorViewJob(const FString& OutputDir, const UMaterialInterface& FloorMaterial)
+{
+	FRenderProbeJob Job = MakeCubeJob(OutputDir, nullptr);
+	FRenderProbeRigSettings& Rig = Job.Profile.Settings->Rig;
+	RenderProbeTestFloor::PlacePlaneUnderCube(Rig);
+	Rig.Floor.Material = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(FloorMaterial.GetPathName()));
+
+	FRenderProbeCamera& Camera = Job.Cameras[0];
+	Camera.Mode = ERenderProbeCameraMode::Explicit;
+	Camera.Location = FVector(FloorCameraX, 0.0, FloorCameraZ);
+	Camera.Rotation = FRotator(StraightDownPitch, 0.f, 0.f);
+	return Job;
 }
 
 TEST_CLASS(RenderProbeCapture, "RenderProbe.Integration.Capture")
@@ -144,6 +179,64 @@ TEST_CLASS(RenderProbeCapture, "RenderProbe.Integration.Capture")
 		ASSERT_THAT(IsTrue(FImageUtils::LoadImage(**FirstPath, FirstImage)));
 		ASSERT_THAT(IsTrue(FImageUtils::LoadImage(**SecondPath, SecondImage)));
 		ASSERT_THAT(IsTrue(HaveSamePixels(FirstImage, SecondImage)));
+	}
+
+	TEST_METHOD(DifferentJobTimesWriteDifferentPixelsWithTimeDrivenMaterial)
+	{
+		if (!RenderProbeTestRhi::CanRender(*TestRunner))
+		{
+			return;
+		}
+		const TStrongObjectPtr<UMaterial> TimeColor(RenderProbeTestMaterials::CreateTimeColorMaterial());
+
+		FRenderProbeJob EarlierJob = MakeCubeJob(FirstOutputDir.Get(), TimeColor.Get());
+		EarlierJob.TimeSeconds = EarlierTimeSeconds;
+		FRenderProbeJob LaterJob = MakeCubeJob(SecondOutputDir.Get(), TimeColor.Get());
+		LaterJob.TimeSeconds = LaterTimeSeconds;
+
+		FImage EarlierImage;
+		FImage LaterImage;
+		ASSERT_THAT(IsTrue(LoadCaptures(RunJob(EarlierJob), RunJob(LaterJob), EarlierImage, LaterImage)));
+		ASSERT_THAT(IsFalse(HaveSamePixels(EarlierImage, LaterImage)));
+	}
+
+	TEST_METHOD(SameNonzeroJobTimeWritesSamePixelsWithTimeDrivenMaterial)
+	{
+		if (!RenderProbeTestRhi::CanRender(*TestRunner))
+		{
+			return;
+		}
+		const TStrongObjectPtr<UMaterial> TimeColor(RenderProbeTestMaterials::CreateTimeColorMaterial());
+
+		FRenderProbeJob FirstJob = MakeCubeJob(FirstOutputDir.Get(), TimeColor.Get());
+		FirstJob.TimeSeconds = LaterTimeSeconds;
+		FRenderProbeJob SecondJob = MakeCubeJob(SecondOutputDir.Get(), TimeColor.Get());
+		SecondJob.TimeSeconds = LaterTimeSeconds;
+
+		FImage FirstImage;
+		FImage SecondImage;
+		ASSERT_THAT(IsTrue(LoadCaptures(RunJob(FirstJob), RunJob(SecondJob), FirstImage, SecondImage)));
+		ASSERT_THAT(IsTrue(HaveSamePixels(FirstImage, SecondImage)));
+	}
+
+	TEST_METHOD(FreshFloorMaterialIsCompiledBeforeFirstCapture)
+	{
+		if (!RenderProbeTestRhi::CanRender(*TestRunner))
+		{
+			return;
+		}
+		const TStrongObjectPtr<UMaterial> FloorMaterial(RenderProbeTestMaterials::CreateConstantColorMaterial(FLinearColor::Green));
+
+		const FRenderProbeResult Result = RunJob(MakeFloorViewJob(FirstOutputDir.Get(), *FloorMaterial.Get()));
+
+		const FString* CapturePath = FindCapture(Result);
+		ASSERT_THAT(IsNotNull(CapturePath));
+		FImage Image;
+		ASSERT_THAT(IsTrue(FImageUtils::LoadImage(**CapturePath, Image)));
+		Image.ChangeFormat(ERawImageFormat::BGRA8, EGammaSpace::sRGB);
+		const FColor Center = Image.AsBGRA8()[Image.SizeY / 2 * Image.SizeX + Image.SizeX / 2];
+		ASSERT_THAT(IsTrue(Center.G >= Center.R + MinDominantChannelLead, *Center.ToString()));
+		ASSERT_THAT(IsTrue(Center.G >= Center.B + MinDominantChannelLead, *Center.ToString()));
 	}
 
 	TEST_METHOD(SkyAtmosphereLightDirectionFollowsDirectionalLightRotation)

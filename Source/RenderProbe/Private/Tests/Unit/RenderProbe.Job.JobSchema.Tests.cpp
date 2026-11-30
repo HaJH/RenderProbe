@@ -32,6 +32,8 @@ static constexpr const TCHAR* AdditionalPropertiesField = TEXT("additionalProper
 static constexpr const TCHAR* EnumField = TEXT("enum");
 static constexpr const TCHAR* DescriptionField = TEXT("description");
 static constexpr const TCHAR* ObjectType = TEXT("object");
+static constexpr const TCHAR* NumberType = TEXT("number");
+static constexpr const TCHAR* TimeSecondsKey = TEXT("timeSeconds");
 static constexpr const TCHAR* DiagnosticsKey = TEXT("diagnostics");
 static constexpr const TCHAR* KindKey = TEXT("kind");
 static constexpr const TCHAR* PathSeparator = TEXT(".");
@@ -267,6 +269,19 @@ TEST_CLASS(RenderProbeJobSchema, "RenderProbe.Unit.Job")
 	{
 		const FSchemaGaps Gaps = FindSchemaGaps(*Schemas);
 		ASSERT_THAT(IsTrue(Gaps.MissingDescriptions.IsEmpty(), *FString::Join(Gaps.MissingDescriptions, ListSeparator)));
+	}
+
+	TEST_METHOD(ListsJobTimeSeconds)
+	{
+		const FJsonObject* JobSchema = FindObject(*Schemas, JobField);
+		ASSERT_THAT(IsNotNull(JobSchema));
+		const FJsonObject* JobProperties = FindObject(*JobSchema, PropertiesField);
+		ASSERT_THAT(IsNotNull(JobProperties));
+		const FJsonObject* TimeSecondsSchema = FindObject(*JobProperties, TimeSecondsKey);
+		ASSERT_THAT(IsNotNull(TimeSecondsSchema));
+		FString Type;
+		ASSERT_THAT(IsTrue(TimeSecondsSchema->TryGetStringField(TypeField, Type)));
+		ASSERT_THAT(AreEqual(FString(NumberType), Type));
 	}
 
 	TEST_METHOD(DescribesEveryDiagnosticKind)

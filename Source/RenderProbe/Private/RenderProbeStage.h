@@ -38,7 +38,7 @@ struct FRenderProbeStageAssets
 class FRenderProbeStage
 {
 public:
-	FRenderProbeStage(const FRenderProbeProfileSettings& Settings, const FRenderProbeStageAssets& Assets, FIntPoint Resolution);
+	FRenderProbeStage(const FRenderProbeProfileSettings& Settings, const FRenderProbeStageAssets& Assets, FIntPoint Resolution, double TimeSeconds);
 	~FRenderProbeStage();
 
 	FRenderProbeStage(const FRenderProbeStage&) = delete;
@@ -49,6 +49,8 @@ public:
 	bool HasRenderScene() const;
 
 	TArray<FString> StreamLevels(const TArray<FRenderProbeStageLevel>& Levels);
+
+	TArray<UMaterialInterface*> CollectSceneMaterials() const;
 
 	/** Captures the sky light and reflection captures from the rig and levels; call before placing any subject. */
 	void UpdateEnvironmentCaptures();

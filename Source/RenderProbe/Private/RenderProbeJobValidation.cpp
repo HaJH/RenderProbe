@@ -90,6 +90,14 @@ namespace RenderProbeJobValidation
 		}
 	}
 
+	static void ValidateTimeSeconds(const double TimeSeconds, TArray<FRenderProbeDiagnostic>& OutDiagnostics)
+	{
+		if (!FMath::IsFinite(TimeSeconds) || TimeSeconds < 0.0)
+		{
+			AddInvalidJob(OutDiagnostics, FString::Printf(TEXT("timeSeconds %g is negative or not finite"), TimeSeconds));
+		}
+	}
+
 	static void ValidateCameraFovs(const TArray<FRenderProbeCamera>& Cameras, TArray<FRenderProbeDiagnostic>& OutDiagnostics)
 	{
 		for (const FRenderProbeCamera& Camera : Cameras)
@@ -184,6 +192,7 @@ namespace RenderProbeJobValidation
 			AddInvalidJob(Diagnostics, TEXT("outputDir is empty"));
 		}
 		ValidateResolution(Job.Resolution, Diagnostics);
+		ValidateTimeSeconds(Job.TimeSeconds, Diagnostics);
 		ValidateCameraFovs(Job.Cameras, Diagnostics);
 		ValidateListNames(TEXT("items"), Job.Items, Diagnostics);
 		ValidateListNames(TEXT("cameras"), Job.Cameras, Diagnostics);

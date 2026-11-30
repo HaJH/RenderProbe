@@ -1,19 +1,16 @@
 // Copyright 2026 Jeonghyeon Ha. All Rights Reserved.
 
-#include "Engine/StaticMesh.h"
 #include "ImageCore.h"
 #include "ImageUtils.h"
 #include "Math/Color.h"
 #include "Math/Rotator.h"
-#include "Math/Vector.h"
 #include "RenderProbeJob.h"
 #include "RenderProbeProfileSettings.h"
 #include "RenderProbeResult.h"
 #include "RenderProbeRunner.h"
+#include "Tests/Support/RenderProbeTestFloor.h"
 #include "Tests/Support/RenderProbeTestOutputDir.h"
 #include "Tests/Support/RenderProbeTestRhi.h"
-#include "UObject/SoftObjectPath.h"
-#include "UObject/SoftObjectPtr.h"
 #include "UObject/StrongObjectPtr.h"
 
 #if WITH_AUTOMATION_TESTS
@@ -24,7 +21,6 @@ namespace RenderProbeSkyLightTests
 {
 
 static constexpr const TCHAR* CubeMeshPath = TEXT("/Engine/BasicShapes/Cube.Cube");
-static constexpr const TCHAR* PlaneMeshPath = TEXT("/Engine/BasicShapes/Plane.Plane");
 static constexpr const TCHAR* SubjectName = TEXT("cube");
 static constexpr const TCHAR* CameraName = TEXT("front");
 static constexpr int32 SmallResolutionX = 64;
@@ -34,9 +30,6 @@ static constexpr float BrightSkyLightIntensity = 8.f;
 /** The sun sits just above the horizon behind the cube, so the face the camera sees gets no direct light. */
 static constexpr float SunPitch = -10.f;
 static constexpr float SunYaw = 180.f;
-/** The floor touches the bottom of the cube, so its distance field lies right under the face the camera sees. */
-static constexpr double FloorHeight = -50.0;
-static constexpr double FloorScale = 20.0;
 static constexpr int32 FloorRunCount = 2;
 static constexpr double MinBrightToDimRatio = 1.1;
 
@@ -60,10 +53,8 @@ static FRenderProbeJob MakeBackLitCubeJob(const FString& OutputDir, const float 
 	Rig.SkyLight.Intensity = SkyLightIntensity;
 	if (Floor == EFloor::Plane)
 	{
-		Rig.Floor.bEnabled = true;
-		Rig.Floor.Mesh = TSoftObjectPtr<UStaticMesh>(FSoftObjectPath(PlaneMeshPath));
-		Rig.Floor.Transform.Location = FVector(0.0, 0.0, FloorHeight);
-		Rig.Floor.Transform.Scale = FVector(FloorScale, FloorScale, 1.0);
+		/** The floor touches the bottom of the cube, so its distance field lies right under the face the camera sees. */
+		RenderProbeTestFloor::PlacePlaneUnderCube(Rig);
 	}
 
 	FRenderProbeCamera& Camera = Job.Cameras.AddDefaulted_GetRef();

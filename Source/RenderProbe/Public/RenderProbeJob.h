@@ -123,6 +123,9 @@ struct RENDERPROBE_API FRenderProbeJob
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RenderProbe", meta = (ClampMin = "0", ToolTip = "Upper limit in seconds for waiting on shader compilation and streaming. Past it, the affected work is skipped with a timeout diagnostic."))
 	double WaitTimeoutSeconds = 600.0;
 
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RenderProbe", meta = (ClampMin = "0", ToolTip = "Time in seconds that materials read in every capture of this job: the game time and real time of the Time material expression. Defaults to 0. Must be finite and not negative."))
+	double TimeSeconds = 0.0;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RenderProbe", meta = (ToolTip = "Cameras every subject with a mesh is captured from."))
 	TArray<FRenderProbeCamera> Cameras;
 
