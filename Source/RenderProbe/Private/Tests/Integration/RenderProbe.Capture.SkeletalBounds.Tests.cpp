@@ -54,7 +54,7 @@ TEST_CLASS(RenderProbeSkeletalBounds, "RenderProbe.Integration.Capture")
 		USkeletalMesh* Mesh = LoadObject<USkeletalMesh>(nullptr, SkeletalCubePath);
 		ASSERT_THAT(IsNotNull(Mesh));
 
-		FRenderProbeStage Stage(FRenderProbeProfileSettings(), FRenderProbeStageAssets(), FIntPoint(SmallResolutionX, SmallResolutionY));
+		FRenderProbeStage Stage(FRenderProbeProfileSettings(), FRenderProbeStageAssets(), FIntPoint(SmallResolutionX, SmallResolutionY), 0.0);
 		USkeletalMeshComponent* Subject = Cast<USkeletalMeshComponent>(Stage.PlaceSubject(*Mesh, {}, FRenderProbeTransform()));
 		ASSERT_THAT(IsNotNull(Subject));
 
