@@ -104,7 +104,7 @@ namespace RenderProbeStageLocal
 		const IConsoleVariable* Variable = IConsoleManager::Get().FindConsoleVariable(DefaultAutoExposureMethodVariable);
 		check(Variable);
 		const int32 Value = Variable->GetInt();
-		return Value >= 0 && Value < AEM_MAX ? static_cast<EAutoExposureMethod>(Value) : FPostProcessSettings().AutoExposureMethod;
+		return Value >= 0 && Value < AEM_MAX ? static_cast<EAutoExposureMethod>(Value) : FPostProcessSettings().AutoExposureMethod.GetValue();
 	}
 
 	static const TCHAR* DescribeUnsupportedWorldExposure(const ERenderProbeUnsupportedWorldExposure Reason)
