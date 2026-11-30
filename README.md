@@ -42,6 +42,33 @@ Exit codes:
 | 1 | The job ran but the result is not ok (diagnostics or dissimilar comparisons); this includes a job file that cannot be read or parsed |
 | 2 | Nothing ran: missing or invalid arguments, or the schema file could not be written |
 
+## Profile
+
+A profile describes the scene a job renders in: the base rig (directional light, sky light, sky atmosphere, floor), the capture's post process settings (`postProcess`, the engine's `FPostProcessSettings`), Lumen, the environment levels streamed into the preview world, and where the subject is placed.
+
+### Exposure
+
+Each capture takes its exposure from one of three sources, chosen in this order. The chosen source is written to each subject's `exposureSource` in `result.json`, so a job can confirm that it rendered with the intended exposure (a misspelled key in the job JSON is ignored without an error).
+
+1. `Profile`: the profile's `postProcess` overrides `autoExposureMethod`. Its post process settings are used as they are, and the world is not looked at.
+2. `World`: the world's volumes fix the exposure (see below). The capture leaves the exposure settings untouched, and the engine applies the volumes' values the same way it does in the game.
+3. `Manual`: neither of the above, because the world has no volume that sets the exposure. The capture uses the manual exposure method, and turns physical camera exposure off unless the profile overrides it.
+
+The world's exposure is classified from the enabled post process volumes of the capture world that override at least one of the auto exposure method, the minimum brightness and the maximum brightness:
+
+- None: there is no such volume.
+- Fixed: every such volume is unbound, has a blend weight of 1, and overrides both the minimum and the maximum brightness with the same value; all of them use the same value; and every volume that overrides the method uses a method other than manual. When no volume overrides the method, the project's default method (`r.DefaultFeature.AutoExposure.Method`) must not be manual either, because the manual method does not read the minimum and maximum brightness. With equal bounds the engine goes straight to that exposure, so the same job gives the same image.
+- Unsupported: any other combination. The plugin cannot guarantee what exposure the blended volumes give.
+
+A mismatch is not resolved silently. The subject is not captured and gets an `UnresolvedExposure` diagnostic when:
+
+- the profile does not override the method and the world is unsupported (detail names the volume and the reason, or the project default when that is the reason), or
+- the profile overrides the minimum or maximum brightness without the method and the world is fixed, because the capture would follow the world and still apply the profile's range. Override the method in the profile as well to make the profile the source.
+
+### Capture count
+
+Every capture renders the scene at least twice and writes only the last render: the first render fills the exposure buffer that later renders and materials (for example the `EyeAdaptationInverse` expression) read. With Lumen, the count is `lumen.convergenceCaptures + 1` when that is larger.
+
 ## Material time
 
 `timeSeconds` is a job field (default `0`). Every capture of the job renders with this value as the time materials read: the game time and the real time of the `Time` material expression, in seconds. A job never advances time, so an animated material is captured at one fixed moment. To capture a different moment of a moving material (a panner, a pulse, a flipbook), run the job again with another `timeSeconds`. The value must be finite and not negative; otherwise the job is rejected with an `InvalidJob` diagnostic. The time applies only to the job's own preview world and changes no process-wide state.

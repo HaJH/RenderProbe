@@ -108,7 +108,7 @@ struct RENDERPROBE_API FRenderProbeLumenSettings
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RenderProbe", meta = (ToolTip = "Whether Lumen is used for the global illumination and reflection methods that the post process settings leave unset. A method the post process sets to Lumen turns Lumen on regardless."))
 	bool bEnabled = false;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RenderProbe", meta = (ClampMin = "0", ToolTip = "Number of captures taken and discarded before the kept capture, so that Lumen converges."))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RenderProbe", meta = (ClampMin = "0", ToolTip = "Number of captures taken and discarded before the kept capture, so that Lumen converges. Every capture discards at least one capture regardless, so that the exposure buffer is filled."))
 	int32 ConvergenceCaptures = 0;
 };
 
@@ -132,7 +132,7 @@ struct RENDERPROBE_API FRenderProbeProfileSettings
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RenderProbe", meta = (ToolTip = "Base rig the plugin places in the preview world."))
 	FRenderProbeRigSettings Rig;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RenderProbe", meta = (ToolTip = "Post process settings of the capture, as the engine's FPostProcessSettings. Exposure is fixed here."))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RenderProbe", meta = (ToolTip = "Post process settings of the capture, as the engine's FPostProcessSettings. Overriding the auto exposure method here makes the profile decide the exposure; otherwise the world's volumes or the manual method do (see result.json's exposureSource)."))
 	FPostProcessSettings PostProcess;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RenderProbe", meta = (ToolTip = "Lumen settings."))

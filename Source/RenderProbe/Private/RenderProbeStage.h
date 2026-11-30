@@ -6,9 +6,12 @@
 #include "Math/IntPoint.h"
 #include "Math/Transform.h"
 #include "RenderProbeCaptureSetup.h"
+#include "RenderProbeDiagnostic.h"
+#include "RenderProbeExposureSource.h"
 #include "RenderProbeProfileSettings.h"
 #include "RenderProbeTransform.h"
 #include "Templates/UniquePtr.h"
+#include "Templates/ValueOrError.h"
 #include "UObject/StrongObjectPtr.h"
 
 class FPreviewScene;
@@ -59,10 +62,12 @@ public:
 
 	void RemoveSubject(UMeshComponent& Subject);
 
-	bool Capture(const UMeshComponent& Subject, const FRenderProbeCamera& Camera, const FString& FilePath, FString& OutFailedStep);
+	TValueOrError<ERenderProbeExposureSource, FRenderProbeDiagnostic> Capture(const UMeshComponent& Subject, const FRenderProbeCamera& Camera, const FString& FilePath);
 
 private:
 	void AddRig(const FRenderProbeRigSettings& Rig, const FRenderProbeStageAssets& Assets);
+
+	TValueOrError<FRenderProbeResolvedExposure, FString> ResolveExposure() const;
 
 	FTransform MakeCameraTransform(const UMeshComponent& Subject, const FRenderProbeCamera& Camera) const;
 

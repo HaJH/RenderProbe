@@ -6,6 +6,7 @@
 #include "Math/IntRect.h"
 #include "Misc/Optional.h"
 #include "RenderProbeDiagnostic.h"
+#include "RenderProbeExposureSource.h"
 
 #include "RenderProbeResult.generated.h"
 
@@ -52,6 +53,9 @@ struct RENDERPROBE_API FRenderProbeItemResult
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "RenderProbe", meta = (ToolTip = "Capture file path per camera name."))
 	TMap<FString, FString> Images;
+
+	UPROPERTY(EditAnywhere, Category = "RenderProbe", meta = (ToolTip = "Where the exposure of this subject's captures came from. Absent when no capture of the subject was written."))
+	TOptional<ERenderProbeExposureSource> ExposureSource;
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "RenderProbe", meta = (ToolTip = "Material statistics per slot key (slot index, or label without a mesh). Slots that could not be measured are absent and have a diagnostic instead."))
 	TMap<FString, FRenderProbeMaterialStats> Stats;

@@ -19,6 +19,7 @@ enum class ERenderProbeDiagnosticKind : uint8
 	Timeout UMETA(ToolTip = "Waiting for shader compilation or streaming passed the time limit."),
 	UnsupportedLevel UMETA(ToolTip = "An environment level is a world partition map."),
 	RenderingUnavailable UMETA(ToolTip = "The process cannot render, which captures and statistics both need. Captures: the job has subjects to capture but the process is a commandlet started without -AllowCommandletRendering, or its preview world has no render scene (no RHI); no subject is captured. Statistics: an item has stats on but the process never renders (a commandlet without -AllowCommandletRendering, or no RHI), so no material resources exist; no statistics are measured. Each case is reported once at the top level."),
+	UnresolvedExposure UMETA(ToolTip = "The exposure of a capture could not be decided, so that subject is not captured. Either the profile does not set the auto exposure method and the world's exposure volumes form a combination that does not fix the exposure, or the profile overrides the minimum or maximum brightness without a method while the world fixes the exposure. detail names the volume and the reason, or the profile's reason."),
 };
 
 USTRUCT(BlueprintType, meta = (ToolTip = "One diagnostic."))

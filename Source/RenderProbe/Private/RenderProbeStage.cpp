@@ -19,6 +19,7 @@
 #include "Engine/TextureCube.h"
 #include "Engine/TextureRenderTarget2D.h"
 #include "Engine/World.h"
+#include "HAL/IConsoleManager.h"
 #include "ImageCore.h"
 #include "ImageUtils.h"
 #include "Interfaces/Interface_PostProcessVolume.h"
@@ -26,6 +27,8 @@
 #include "PreviewScene.h"
 #include "RenderProbeJob.h"
 #include "SceneInterface.h"
+#include "Templates/Casts.h"
+#include "UObject/Object.h"
 #include "UObject/Package.h"
 #include "UObject/UObjectIterator.h"
 
@@ -37,6 +40,16 @@ namespace RenderProbeStageLocal
 	static constexpr uint8 OpaqueAlpha = 255;
 	static constexpr const TCHAR* ReadRenderTargetStep = TEXT("reading the render target");
 	static constexpr const TCHAR* WritePngStep = TEXT("writing the PNG");
+	static constexpr const TCHAR* DefaultAutoExposureMethodVariable = TEXT("r.DefaultFeature.AutoExposure.Method");
+	static constexpr TCHAR VolumeExposureFailureFormat[] = TEXT("post process volume '%s': %s");
+	static constexpr const TCHAR* BoundedVolumeReason = TEXT("the volume sets the exposure but is not unbound");
+	static constexpr const TCHAR* PartialBlendWeightReason = TEXT("the volume sets the exposure with a blend weight below 1");
+	static constexpr const TCHAR* MissingBrightnessBoundReason = TEXT("the volume sets the exposure but does not override both the minimum and the maximum brightness");
+	static constexpr const TCHAR* UnequalBrightnessBoundsReason = TEXT("the volume's minimum and maximum brightness differ");
+	static constexpr const TCHAR* VolumesDisagreeReason = TEXT("the volume's brightness differs from that of another volume that sets the exposure");
+	static constexpr const TCHAR* ManualMethodVolumeReason = TEXT("the volume sets the manual exposure method, which does not read the minimum and maximum brightness");
+	static constexpr const TCHAR* ManualProjectDefaultReason = TEXT("the volumes fix the brightness without an exposure method and the project's default exposure method (r.DefaultFeature.AutoExposure.Method) is manual, which does not read the minimum and maximum brightness; set a non-manual method on a volume or in the profile");
+	static constexpr const TCHAR* ProfileBrightnessWithoutMethodReason = TEXT("the profile's postProcess overrides the minimum or maximum auto exposure brightness without an exposure method while the world fixes the exposure; set autoExposureMethod in the profile as well");
 
 	static FTransform ToTransform(const FRenderProbeTransform& Transform)
 	{
@@ -69,6 +82,52 @@ namespace RenderProbeStageLocal
 		{
 			Pixel.A = OpaqueAlpha;
 		}
+	}
+
+	static FRenderProbeVolumeExposure ToVolumeExposure(const FPostProcessVolumeProperties& Properties)
+	{
+		const FPostProcessSettings& Settings = *Properties.Settings;
+		FRenderProbeVolumeExposure Exposure;
+		Exposure.bUnbound = Properties.bIsUnbound;
+		Exposure.BlendWeight = Properties.BlendWeight;
+		Exposure.bOverridesMethod = Settings.bOverride_AutoExposureMethod;
+		Exposure.Method = Settings.AutoExposureMethod;
+		Exposure.bOverridesMinBrightness = Settings.bOverride_AutoExposureMinBrightness;
+		Exposure.MinBrightness = Settings.AutoExposureMinBrightness;
+		Exposure.bOverridesMaxBrightness = Settings.bOverride_AutoExposureMaxBrightness;
+		Exposure.MaxBrightness = Settings.AutoExposureMaxBrightness;
+		return Exposure;
+	}
+
+	static EAutoExposureMethod GetProjectDefaultAutoExposureMethod()
+	{
+		const IConsoleVariable* Variable = IConsoleManager::Get().FindConsoleVariable(DefaultAutoExposureMethodVariable);
+		check(Variable);
+		const int32 Value = Variable->GetInt();
+		return Value >= 0 && Value < AEM_MAX ? static_cast<EAutoExposureMethod>(Value) : FPostProcessSettings().AutoExposureMethod;
+	}
+
+	static const TCHAR* DescribeUnsupportedWorldExposure(const ERenderProbeUnsupportedWorldExposure Reason)
+	{
+		switch (Reason)
+		{
+		case ERenderProbeUnsupportedWorldExposure::BoundedVolume:
+			return BoundedVolumeReason;
+		case ERenderProbeUnsupportedWorldExposure::PartialBlendWeight:
+			return PartialBlendWeightReason;
+		case ERenderProbeUnsupportedWorldExposure::MissingBrightnessBound:
+			return MissingBrightnessBoundReason;
+		case ERenderProbeUnsupportedWorldExposure::UnequalBrightnessBounds:
+			return UnequalBrightnessBoundsReason;
+		case ERenderProbeUnsupportedWorldExposure::VolumesDisagree:
+			return VolumesDisagreeReason;
+		case ERenderProbeUnsupportedWorldExposure::ManualMethodVolume:
+			return ManualMethodVolumeReason;
+		case ERenderProbeUnsupportedWorldExposure::ManualProjectDefault:
+			return ManualProjectDefaultReason;
+		}
+		checkNoEntry();
+		return nullptr;
 	}
 }
 
@@ -273,8 +332,49 @@ void FRenderProbeStage::RemoveSubject(UMeshComponent& Subject)
 	Scene->RemoveComponent(&Subject);
 }
 
-bool FRenderProbeStage::Capture(const UMeshComponent& Subject, const FRenderProbeCamera& Camera, const FString& FilePath, FString& OutFailedStep)
+TValueOrError<FRenderProbeResolvedExposure, FString> FRenderProbeStage::ResolveExposure() const
 {
+	TArray<FRenderProbeVolumeExposure> Volumes;
+	TArray<FString> VolumeNames;
+	for (const IInterface_PostProcessVolume& Volume : Scene->GetWorld()->GetPostProcessVolumeIterator())
+	{
+		const FPostProcessVolumeProperties Properties = Volume.GetProperties();
+		if (Properties.bIsEnabled && Properties.Settings)
+		{
+			Volumes.Add(RenderProbeStageLocal::ToVolumeExposure(Properties));
+			VolumeNames.Add(CastChecked<UObject>(&Volume)->GetPathName());
+		}
+	}
+
+	const FRenderProbeWorldExposureClassification WorldExposure = RenderProbeCaptureSetup::ClassifyWorldExposure(Volumes,
+		RenderProbeStageLocal::GetProjectDefaultAutoExposureMethod());
+	TValueOrError<FRenderProbeResolvedExposure, ERenderProbeExposureFailure> Resolved = RenderProbeCaptureSetup::ResolveExposure(CaptureSetup.PostProcess,
+		WorldExposure.Exposure);
+	if (Resolved.HasValue())
+	{
+		return MakeValue(Resolved.StealValue());
+	}
+	if (Resolved.GetError() == ERenderProbeExposureFailure::ProfileBrightnessWithoutMethod)
+	{
+		return MakeError(FString(RenderProbeStageLocal::ProfileBrightnessWithoutMethodReason));
+	}
+	const TCHAR* Reason = RenderProbeStageLocal::DescribeUnsupportedWorldExposure(WorldExposure.Reason);
+	if (!WorldExposure.VolumeIndex.IsSet())
+	{
+		return MakeError(FString(Reason));
+	}
+	return MakeError(FString::Printf(RenderProbeStageLocal::VolumeExposureFailureFormat, *VolumeNames[WorldExposure.VolumeIndex.GetValue()], Reason));
+}
+
+TValueOrError<ERenderProbeExposureSource, FRenderProbeDiagnostic> FRenderProbeStage::Capture(const UMeshComponent& Subject, const FRenderProbeCamera& Camera,
+	const FString& FilePath)
+{
+	TValueOrError<FRenderProbeResolvedExposure, FString> Exposure = ResolveExposure();
+	if (Exposure.HasError())
+	{
+		return MakeError(FRenderProbeDiagnostic::Make(ERenderProbeDiagnosticKind::UnresolvedExposure, FString(), Exposure.StealError()));
+	}
+
 	USceneCaptureComponent2D* CaptureComponent = NewObject<USceneCaptureComponent2D>(GetTransientPackage());
 	CaptureComponent->TextureTarget = RenderTarget.Get();
 	CaptureComponent->CaptureSource = SCS_FinalColorLDR;
@@ -282,7 +382,7 @@ bool FRenderProbeStage::Capture(const UMeshComponent& Subject, const FRenderProb
 	CaptureComponent->bCaptureOnMovement = false;
 	CaptureComponent->bAlwaysPersistRenderingState = true;
 	CaptureComponent->FOVAngle = Camera.Fov;
-	CaptureComponent->PostProcessSettings = CaptureSetup.PostProcess;
+	CaptureComponent->PostProcessSettings = Exposure.GetValue().PostProcess;
 	CaptureComponent->PostProcessBlendWeight = 1.f;
 	Scene->AddComponent(CaptureComponent, MakeCameraTransform(Subject, Camera));
 	CaptureComponent->ShowFlags.SetTemporalAA(false);
@@ -298,16 +398,14 @@ bool FRenderProbeStage::Capture(const UMeshComponent& Subject, const FRenderProb
 	Scene->RemoveComponent(CaptureComponent);
 	if (!bRead)
 	{
-		OutFailedStep = RenderProbeStageLocal::ReadRenderTargetStep;
-		return false;
+		return MakeError(FRenderProbeDiagnostic::MakeOutputFailed(FilePath, RenderProbeStageLocal::ReadRenderTargetStep));
 	}
 	RenderProbeStageLocal::MakeOpaque(Image);
 	if (!FImageUtils::SaveImageByExtension(*FilePath, Image))
 	{
-		OutFailedStep = RenderProbeStageLocal::WritePngStep;
-		return false;
+		return MakeError(FRenderProbeDiagnostic::MakeOutputFailed(FilePath, RenderProbeStageLocal::WritePngStep));
 	}
-	return true;
+	return MakeValue(Exposure.GetValue().Source);
 }
 
 FTransform FRenderProbeStage::MakeCameraTransform(const UMeshComponent& Subject, const FRenderProbeCamera& Camera) const

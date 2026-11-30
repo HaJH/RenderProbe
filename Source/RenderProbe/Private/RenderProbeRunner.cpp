@@ -27,6 +27,7 @@
 #include "RenderProbeCompilationWait.h"
 #include "RenderProbeComparison.h"
 #include "RenderProbeDiagnostic.h"
+#include "RenderProbeExposureSource.h"
 #include "RenderProbeJob.h"
 #include "RenderProbeJobValidation.h"
 #include "RenderProbeJson.h"
@@ -504,13 +505,14 @@ void URenderProbeRunner::CaptureItems(const FRenderProbeJob& Job, const FRenderP
 		for (const FRenderProbeCamera& Camera : Job.Cameras)
 		{
 			const FString CapturePath = RenderProbeOutputPaths::CapturePath(Job.OutputDir, Plan.Item->Name, Camera.Name);
-			FString FailedStep;
-			if (!Stage.Capture(*Subject, Camera, CapturePath, FailedStep))
+			TValueOrError<ERenderProbeExposureSource, FRenderProbeDiagnostic> Captured = Stage.Capture(*Subject, Camera, CapturePath);
+			if (Captured.HasError())
 			{
-				ItemResult.Diagnostics.Add(FRenderProbeDiagnostic::MakeOutputFailed(CapturePath, FailedStep));
+				ItemResult.Diagnostics.Add(Captured.StealError());
 				continue;
 			}
 			ItemResult.Images.Add(Camera.Name, CapturePath);
+			ItemResult.ExposureSource = Captured.GetValue();
 			if (!bCompared)
 			{
 				continue;
@@ -518,13 +520,14 @@ void URenderProbeRunner::CaptureItems(const FRenderProbeJob& Job, const FRenderP
 
 			const FString RepeatPath = FPaths::CreateTempFilename(FPlatformProcess::UserTempDir(),
 				RenderProbeRunnerLocal::RepeatCapturePrefix, RenderProbeRunnerLocal::RepeatCaptureExtension);
-			if (Stage.Capture(*Subject, Camera, RepeatPath, FailedStep))
+			TValueOrError<ERenderProbeExposureSource, FRenderProbeDiagnostic> Repeated = Stage.Capture(*Subject, Camera, RepeatPath);
+			if (Repeated.HasValue())
 			{
 				OutRepeatPathsByCapture.Add(CapturePath, RepeatPath);
 			}
 			else
 			{
-				ItemResult.Diagnostics.Add(FRenderProbeDiagnostic::MakeOutputFailed(RepeatPath, FailedStep));
+				ItemResult.Diagnostics.Add(Repeated.StealError());
 			}
 		}
 		Stage.RemoveSubject(*Subject);
