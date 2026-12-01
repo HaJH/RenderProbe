@@ -11,9 +11,11 @@
 namespace RenderProbeLumenDecisionTests
 {
 
+static constexpr int32 CaptureCountFloor = 3;
 static constexpr int32 ConvergenceCaptures = 3;
 static constexpr int32 CaptureCountWithConvergence = ConvergenceCaptures + 1;
-static constexpr int32 CaptureCountWithoutLumen = RenderProbeCaptureSetup::MinimumCaptureCount;
+static constexpr int32 CaptureCountWithoutLumen = CaptureCountFloor;
+static constexpr int32 ConvergenceCapturesAtFloor = CaptureCountFloor - 1;
 
 TEST_CLASS(RenderProbeLumenDecision, "RenderProbe.Unit.Capture")
 {
@@ -22,6 +24,13 @@ TEST_CLASS(RenderProbeLumenDecision, "RenderProbe.Unit.Capture")
 	BEFORE_EACH()
 	{
 		Settings.Lumen.ConvergenceCaptures = ConvergenceCaptures;
+	}
+
+	int32 MakeLumenCaptureCount(const int32 Convergence)
+	{
+		Settings.Lumen.bEnabled = true;
+		Settings.Lumen.ConvergenceCaptures = Convergence;
+		return RenderProbeCaptureSetup::Make(Settings).CaptureCount;
 	}
 
 	TEST_METHOD(DisabledProfileWithoutOverridesUsesNoLumen)
@@ -77,14 +86,24 @@ TEST_CLASS(RenderProbeLumenDecision, "RenderProbe.Unit.Capture")
 		ASSERT_THAT(IsTrue(Setup.PostProcess.ReflectionMethod == EReflectionMethod::ScreenSpace));
 	}
 
-	TEST_METHOD(LumenProfileWithoutConvergenceCapturesStillCapturesTwice)
+	TEST_METHOD(LumenProfileWithoutConvergenceCapturesCapturesAtTheFloor)
 	{
-		Settings.Lumen.bEnabled = true;
-		Settings.Lumen.ConvergenceCaptures = 0;
+		ASSERT_THAT(AreEqual(CaptureCountFloor, MakeLumenCaptureCount(0)));
+	}
 
-		const FRenderProbeCaptureSetup Setup = RenderProbeCaptureSetup::Make(Settings);
+	TEST_METHOD(LumenProfileWithOneConvergenceCaptureCapturesAtTheFloor)
+	{
+		ASSERT_THAT(AreEqual(CaptureCountFloor, MakeLumenCaptureCount(1)));
+	}
 
-		ASSERT_THAT(AreEqual(RenderProbeCaptureSetup::MinimumCaptureCount, Setup.CaptureCount));
+	TEST_METHOD(LumenProfileWhoseConvergenceReachesTheFloorCapturesAtTheFloor)
+	{
+		ASSERT_THAT(AreEqual(CaptureCountFloor, MakeLumenCaptureCount(ConvergenceCapturesAtFloor)));
+	}
+
+	TEST_METHOD(LumenProfileWhoseConvergencePassesTheFloorCapturesOnceMoreThanConvergence)
+	{
+		ASSERT_THAT(AreEqual(CaptureCountFloor + 1, MakeLumenCaptureCount(ConvergenceCapturesAtFloor + 1)));
 	}
 
 	TEST_METHOD(LeavesTheExposureMethodUnset)

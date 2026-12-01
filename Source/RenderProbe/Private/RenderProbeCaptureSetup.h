@@ -68,7 +68,7 @@ struct FRenderProbeResolvedExposure
 
 namespace RenderProbeCaptureSetup
 {
-	inline constexpr int32 MinimumCaptureCount = 2;
+	inline constexpr int32 MinimumCaptureCount = 3;
 
 	FRenderProbeCaptureSetup Make(const FRenderProbeProfileSettings& Settings);
 

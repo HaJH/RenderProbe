@@ -67,7 +67,7 @@ A mismatch is not resolved silently. The subject is not captured and gets an `Un
 
 ### Capture count
 
-Every capture renders the scene at least twice and writes only the last render: the first render fills the exposure buffer that later renders and materials (for example the `EyeAdaptationInverse` expression) read. With Lumen, the count is `lumen.convergenceCaptures + 1` when that is larger.
+Every capture renders the scene at least three times and writes only the last render. The exposure reaches the render in two steps: materials that read the inverse exposure (for example the `EyeAdaptationInverse` expression) get it from the second render on, because the first render fills the exposure buffer; local lights that blend toward the inverse exposure (`InverseExposureBlend`) get it only from the third render on. With fewer renders, such a light is captured brighter by the exposure factor. With Lumen, the count is `lumen.convergenceCaptures + 1` when that is larger.
 
 ## Material time
 
