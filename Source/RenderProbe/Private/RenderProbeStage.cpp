@@ -25,8 +25,12 @@
 #include "Interfaces/Interface_PostProcessVolume.h"
 #include "Materials/MaterialInterface.h"
 #include "PreviewScene.h"
+#include "RenderProbeExposureWait.h"
 #include "RenderProbeJob.h"
+#include "RenderingThread.h"
+#include "RHICommandList.h"
 #include "SceneInterface.h"
+#include "SceneManagement.h"
 #include "Templates/Casts.h"
 #include "UObject/Object.h"
 #include "UObject/Package.h"
@@ -50,6 +54,8 @@ namespace RenderProbeStageLocal
 	static constexpr const TCHAR* ManualMethodVolumeReason = TEXT("the volume sets the manual exposure method, which does not read the minimum and maximum brightness");
 	static constexpr const TCHAR* ManualProjectDefaultReason = TEXT("the volumes fix the brightness without an exposure method and the project's default exposure method (r.DefaultFeature.AutoExposure.Method) is manual, which does not read the minimum and maximum brightness; set a non-manual method on a volume or in the profile");
 	static constexpr const TCHAR* ProfileBrightnessWithoutMethodReason = TEXT("the profile's postProcess overrides the minimum or maximum auto exposure brightness without an exposure method while the world fixes the exposure; set autoExposureMethod in the profile as well");
+	static constexpr TCHAR ExposureNotReadyFormat[] = TEXT("the exposure read back from the GPU had not reached the view before the final render (exposure wait: %s)");
+	static constexpr int32 CaptureViewIndex = 0;
 
 	static FTransform ToTransform(const FRenderProbeTransform& Transform)
 	{
@@ -128,6 +134,20 @@ namespace RenderProbeStageLocal
 		}
 		checkNoEntry();
 		return nullptr;
+	}
+
+	/** Reads on the render thread, which updates the value, after every render command queued so far has run. */
+	static float ReadLastExposure(USceneCaptureComponent2D& CaptureComponent)
+	{
+		const FSceneViewStateInterface* ViewState = CaptureComponent.GetViewState(CaptureViewIndex);
+		check(ViewState);
+		float LastExposure = 0.f;
+		ENQUEUE_RENDER_COMMAND(RenderProbeReadLastExposure)([ViewState, &LastExposure](FRHICommandListImmediate&)
+		{
+			LastExposure = ViewState->GetLastEyeAdaptationExposure();
+		});
+		FlushRenderingCommands();
+		return LastExposure;
 	}
 }
 
@@ -388,10 +408,19 @@ TValueOrError<ERenderProbeExposureSource, FRenderProbeDiagnostic> FRenderProbeSt
 	CaptureComponent->ShowFlags.SetTemporalAA(false);
 	CaptureComponent->ShowFlags.SetMotionBlur(false);
 
-	for (int32 CaptureIndex = 0; CaptureIndex < CaptureSetup.CaptureCount; ++CaptureIndex)
+	const int32 FinalCaptureIndex = CaptureSetup.CaptureCount - 1;
+	for (int32 CaptureIndex = 0; CaptureIndex < FinalCaptureIndex; ++CaptureIndex)
 	{
 		CaptureComponent->CaptureScene();
+		RenderProbeExposureWait::WaitForSubmittedRenders();
 	}
+	if (RenderProbeStageLocal::ReadLastExposure(*CaptureComponent) <= 0.f)
+	{
+		Scene->RemoveComponent(CaptureComponent);
+		return MakeError(FRenderProbeDiagnostic::Make(ERenderProbeDiagnosticKind::ExposureNotReady, FString(),
+			FString::Printf(RenderProbeStageLocal::ExposureNotReadyFormat, RenderProbeExposureWait::GetName(RenderProbeExposureWait::Get()))));
+	}
+	CaptureComponent->CaptureScene();
 
 	FImage Image;
 	const bool bRead = FImageUtils::GetRenderTargetImage(RenderTarget.Get(), Image);

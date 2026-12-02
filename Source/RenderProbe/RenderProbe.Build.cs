@@ -22,6 +22,7 @@ public class RenderProbe : ModuleRules
 			"Json",
 			"JsonUtilities",
 			"MaterialEditor",
+			"RenderCore",
 			"RHI",
 			"ScreenShotComparisonTools"
 		});

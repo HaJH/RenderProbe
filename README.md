@@ -67,7 +67,9 @@ A mismatch is not resolved silently. The subject is not captured and gets an `Un
 
 ### Capture count
 
-Every capture renders the scene at least three times and writes only the last render. The exposure reaches the render in two steps: materials that read the inverse exposure (for example the `EyeAdaptationInverse` expression) get it from the second render on, because the first render fills the exposure buffer; local lights that blend toward the inverse exposure (`InverseExposureBlend`) get it only from the third render on. With fewer renders, such a light is captured brighter by the exposure factor. With Lumen, the count is `lumen.convergenceCaptures + 1` when that is larger.
+Every capture renders the scene at least three times and writes only the last render. The minimum follows from how the exposure reaches a render. Materials that read the inverse exposure (for example the `EyeAdaptationInverse` expression) get it from the second render on, because the first render fills the exposure buffer. Local lights that blend toward the inverse exposure (`InverseExposureBlend`), and the pre-exposure of a non-manual exposure method, use the exposure the GPU computed and the engine read back: a render's read-back exposure is taken in by the post processing of the next render, so the third render is the earliest that lights with it. With fewer renders, such a light is captured brighter by the exposure factor. With Lumen, the count is `lumen.convergenceCaptures + 1` when that is larger.
+
+Between renders the capture waits for the GPU to finish the previous render, so the read-back exposure has arrived before the next render starts, on every run. Just before the final render the plugin checks that the read-back exposure has reached the capture; if it has not, the final render is skipped, the subject is not captured, and it gets an `ExposureNotReady` diagnostic.
 
 ## Material time
 
@@ -84,7 +86,7 @@ Both waits share one limit, `waitTimeoutSeconds`. A subject whose materials are 
 
 ## Repeatability
 
-Running the same job twice gives the same pixels, with one exception: Lumen and other stochastic lighting and shadowing effects can differ slightly from run to run. For pixel-exact comparisons, use a profile with Lumen turned off, and run the job twice first to confirm that the lighting of the scene itself repeats.
+Running the same job twice gives the same pixels, also with a non-manual exposure method or local lights that blend toward the inverse exposure, because every capture waits for the read-back exposure (see "Capture count"). The one exception: Lumen and other stochastic lighting and shadowing effects can differ slightly from run to run. For pixel-exact comparisons, use a profile with Lumen turned off, and run the job twice first to confirm that the lighting of the scene itself repeats.
 
 ## Status
 
