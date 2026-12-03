@@ -3,6 +3,7 @@
 #include "RenderProbeJobValidation.h"
 
 #include "Misc/Optional.h"
+#include "RenderProbeContactSheet.h"
 #include "RenderProbeJob.h"
 #include "RenderProbeOutputPaths.h"
 #include "RenderProbeTimeline.h"
@@ -148,6 +149,20 @@ namespace RenderProbeJobValidation
 		return Times.Num();
 	}
 
+	static void ValidateSheetResolution(const FIntPoint& Resolution, const int32 TimeCount, TArray<FRenderProbeDiagnostic>& OutDiagnostics)
+	{
+		if (TimeCount <= 1 || Resolution.X <= 0 || Resolution.Y <= 0)
+		{
+			return;
+		}
+		const FIntPoint Grid = RenderProbeContactSheet::GetGrid(TimeCount);
+		if (Resolution.X < Grid.X || Resolution.Y < Grid.Y)
+		{
+			AddInvalidJob(OutDiagnostics, FString::Printf(TEXT("resolution %dx%d is smaller than the %dx%d contact sheet grid of %d timeline moments"),
+				Resolution.X, Resolution.Y, Grid.X, Grid.Y, TimeCount));
+		}
+	}
+
 	static bool IsCapturedItem(const FRenderProbeItem& Item)
 	{
 		return !Item.Mesh.IsEmpty() || !Item.Niagara.IsEmpty();
@@ -260,6 +275,7 @@ namespace RenderProbeJobValidation
 		ValidateItemsAndCompares(Job, Diagnostics);
 		if (TimeCount.IsSet())
 		{
+			ValidateSheetResolution(Job.Resolution, TimeCount.GetValue(), Diagnostics);
 			ValidateOutputPaths(Job, TimeCount.GetValue(), Diagnostics);
 		}
 

@@ -56,7 +56,7 @@ namespace RenderProbeRunnerLocal
 	static constexpr const TCHAR* WriteSheetStep = TEXT("writing the contact sheet");
 	static constexpr const TCHAR* RepeatCapturePrefix = TEXT("RenderProbeRepeat-");
 	static constexpr const TCHAR* RepeatCaptureExtension = TEXT(".png");
-	static constexpr const TCHAR* SceneMaterialPathSeparator = TEXT(", ");
+	static constexpr const TCHAR* ListSeparator = TEXT(", ");
 
 	struct FSlotMaterial
 	{
@@ -130,6 +130,61 @@ namespace RenderProbeRunnerLocal
 			return;
 		}
 		OutItemResult.Sheets.Add(CameraName, SheetPath);
+	}
+
+	static void CaptureSubjectTimeline(FRenderProbeStage& Stage, const FRenderProbeSubject& Subject, const FRenderProbeJob& Job, const FString& ItemName,
+		const TArray<double>& Times, const bool bCompared, TMap<FString, FString>& OutRepeatPathsByCapture, FRenderProbeItemResult& OutItemResult)
+	{
+		for (int32 TimeIndex = 0; TimeIndex < Times.Num(); ++TimeIndex)
+		{
+			Stage.SetTime(Times[TimeIndex]);
+			for (const FRenderProbeCamera& Camera : Job.Cameras)
+			{
+				const FString CapturePath = RenderProbeOutputPaths::CapturePath(Job.OutputDir, ItemName, Camera.Name, TimeIndex, Times.Num());
+				TValueOrError<ERenderProbeExposureSource, FRenderProbeDiagnostic> Captured = Stage.Capture(Subject, Camera, CapturePath);
+				if (Captured.HasError())
+				{
+					OutItemResult.Diagnostics.Add(Captured.StealError());
+					continue;
+				}
+				FRenderProbeCapture& Capture = OutItemResult.Captures.AddDefaulted_GetRef();
+				Capture.Camera = Camera.Name;
+				Capture.TimeSeconds = Times[TimeIndex];
+				Capture.Image = CapturePath;
+				OutItemResult.ExposureSource = Captured.GetValue();
+				if (!bCompared)
+				{
+					continue;
+				}
+
+				const FString RepeatPath = FPaths::CreateTempFilename(FPlatformProcess::UserTempDir(), RepeatCapturePrefix, RepeatCaptureExtension);
+				TValueOrError<ERenderProbeExposureSource, FRenderProbeDiagnostic> Repeated = Stage.Capture(Subject, Camera, RepeatPath);
+				if (Repeated.HasValue())
+				{
+					OutRepeatPathsByCapture.Add(CapturePath, RepeatPath);
+				}
+				else
+				{
+					OutItemResult.Diagnostics.Add(Repeated.StealError());
+				}
+			}
+		}
+	}
+
+	static void WriteItemSheets(const FRenderProbeJob& Job, const FString& ItemName, const int32 TimeCount, FRenderProbeItemResult& OutItemResult)
+	{
+		if (TimeCount <= 1)
+		{
+			return;
+		}
+		for (const FRenderProbeCamera& Camera : Job.Cameras)
+		{
+			const TArray<FString> FramePaths = FindCameraCaptures(OutItemResult, Camera.Name);
+			if (FramePaths.Num() == TimeCount)
+			{
+				WriteSheet(FramePaths, Job.Resolution, Camera.Name, RenderProbeOutputPaths::SheetPath(Job.OutputDir, ItemName, Camera.Name), OutItemResult);
+			}
+		}
 	}
 
 	static FString FindRepeat(const TMap<FString, FString>& RepeatPathsByCapture, const FString& CapturePath)
@@ -314,7 +369,7 @@ namespace RenderProbeRunnerLocal
 		}
 		OutResult.Diagnostics.Add(FRenderProbeDiagnostic::Make(ERenderProbeDiagnosticKind::NiagaraUnavailable, FString(),
 			FString::Printf(TEXT("%s; these environment Niagara components were captured without being simulated: %s"),
-				RenderProbeNiagaraSetup::Describe(Unavailable), *FString::Join(EnvironmentNames, SceneMaterialPathSeparator))));
+				RenderProbeNiagaraSetup::Describe(Unavailable), *FString::Join(EnvironmentNames, ListSeparator))));
 	}
 
 	static void ReportInactiveEnvironmentNiagara(const TSet<FString>& InactiveNames, FRenderProbeResult& OutResult)
@@ -325,7 +380,7 @@ namespace RenderProbeRunnerLocal
 		}
 		OutResult.Diagnostics.Add(FRenderProbeDiagnostic::Make(ERenderProbeDiagnosticKind::Timeout, FString(),
 			FString::Printf(TEXT("environment Niagara components were still not active when the wait limit passed; subjects were captured without them: %s"),
-				*FString::Join(InactiveNames.Array(), SceneMaterialPathSeparator))));
+				*FString::Join(InactiveNames.Array(), ListSeparator))));
 	}
 
 	static void WaitForSceneMaterials(const TArray<UMaterialInterface*>& SceneMaterials, const double WaitDeadline, FRenderProbeResult& OutResult)
@@ -352,7 +407,7 @@ namespace RenderProbeRunnerLocal
 		}
 		OutResult.Diagnostics.Add(FRenderProbeDiagnostic::Make(ERenderProbeDiagnosticKind::Timeout, FString(),
 			FString::Printf(TEXT("scene materials were still compiling when the wait limit passed; the scene was captured as it was: %s"),
-				*FString::Join(StillCompilingPaths, SceneMaterialPathSeparator))));
+				*FString::Join(StillCompilingPaths, ListSeparator))));
 	}
 }
 
@@ -669,54 +724,8 @@ void URenderProbeRunner::CaptureItems(const FRenderProbeJob& Job, const FRenderP
 			continue;
 		}
 
-		for (int32 TimeIndex = 0; TimeIndex < Times.Num(); ++TimeIndex)
-		{
-			Stage.SetTime(Times[TimeIndex]);
-			for (const FRenderProbeCamera& Camera : Job.Cameras)
-			{
-				const FString CapturePath = RenderProbeOutputPaths::CapturePath(Job.OutputDir, Plan.Item->Name, Camera.Name, TimeIndex, Times.Num());
-				TValueOrError<ERenderProbeExposureSource, FRenderProbeDiagnostic> Captured = Stage.Capture(Subject, Camera, CapturePath);
-				if (Captured.HasError())
-				{
-					ItemResult.Diagnostics.Add(Captured.StealError());
-					continue;
-				}
-				FRenderProbeCapture& Capture = ItemResult.Captures.AddDefaulted_GetRef();
-				Capture.Camera = Camera.Name;
-				Capture.TimeSeconds = Times[TimeIndex];
-				Capture.Image = CapturePath;
-				ItemResult.ExposureSource = Captured.GetValue();
-				if (!bCompared)
-				{
-					continue;
-				}
-
-				const FString RepeatPath = FPaths::CreateTempFilename(FPlatformProcess::UserTempDir(),
-					RenderProbeRunnerLocal::RepeatCapturePrefix, RenderProbeRunnerLocal::RepeatCaptureExtension);
-				TValueOrError<ERenderProbeExposureSource, FRenderProbeDiagnostic> Repeated = Stage.Capture(Subject, Camera, RepeatPath);
-				if (Repeated.HasValue())
-				{
-					OutRepeatPathsByCapture.Add(CapturePath, RepeatPath);
-				}
-				else
-				{
-					ItemResult.Diagnostics.Add(Repeated.StealError());
-				}
-			}
-		}
-
-		if (Times.Num() > 1)
-		{
-			for (const FRenderProbeCamera& Camera : Job.Cameras)
-			{
-				const TArray<FString> FramePaths = RenderProbeRunnerLocal::FindCameraCaptures(ItemResult, Camera.Name);
-				if (FramePaths.Num() == Times.Num())
-				{
-					RenderProbeRunnerLocal::WriteSheet(FramePaths, Job.Resolution, Camera.Name,
-						RenderProbeOutputPaths::SheetPath(Job.OutputDir, Plan.Item->Name, Camera.Name), ItemResult);
-				}
-			}
-		}
+		RenderProbeRunnerLocal::CaptureSubjectTimeline(Stage, Subject, Job, Plan.Item->Name, Times, bCompared, OutRepeatPathsByCapture, ItemResult);
+		RenderProbeRunnerLocal::WriteItemSheets(Job, Plan.Item->Name, Times.Num(), ItemResult);
 		Stage.RemoveSubject(Subject);
 	}
 	RenderProbeRunnerLocal::ReportInactiveEnvironmentNiagara(InactiveEnvironmentNiagara, OutResult);

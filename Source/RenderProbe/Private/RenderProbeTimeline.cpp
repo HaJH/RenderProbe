@@ -21,6 +21,7 @@ namespace RenderProbeTimeline
 			return { Timeline.StartSeconds };
 		}
 
+		check(Timeline.StepSeconds > 0.0);
 		const int32 Count = FMath::RoundToInt32((Timeline.EndSeconds - Timeline.StartSeconds) / Timeline.StepSeconds) + 1;
 		TArray<double> Times;
 		Times.Reserve(Count);

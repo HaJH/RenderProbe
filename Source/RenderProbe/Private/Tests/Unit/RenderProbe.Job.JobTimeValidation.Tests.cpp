@@ -29,6 +29,8 @@ static constexpr double TenthSecond = 0.1;
 static constexpr double ThreeTenthsSecond = 0.3;
 static constexpr double OffSimulationGridSeconds = 0.01;
 static constexpr double TimeTolerance = 1e-9;
+static constexpr const TCHAR* SheetDetail = TEXT("contact sheet");
+static const FIntPoint SheetTooSmallResolution(2, 2);
 
 static bool IsTimelineRejected(const TArray<FRenderProbeDiagnostic>& Diagnostics)
 {
@@ -115,6 +117,23 @@ TEST_CLASS(RenderProbeJobTimeValidation, "RenderProbe.Unit.Job")
 	{
 		Job.Timeline = MakeTimeline(OffSimulationGridSeconds, OffSimulationGridSeconds, 0.0);
 		ASSERT_THAT(IsTrue(IsTimelineRejected(RenderProbeJobValidation::Validate(Job))));
+	}
+
+	TEST_METHOD(ResolutionSmallerThanSheetGridIsRejected)
+	{
+		Job.Timeline = MakeTimeline(0.0, OneSecond, QuarterSecond);
+		Job.Resolution = SheetTooSmallResolution;
+		ASSERT_THAT(IsTrue(Algo::AnyOf(RenderProbeJobValidation::Validate(Job), [](const FRenderProbeDiagnostic& Diagnostic)
+		{
+			return Diagnostic.Kind == ERenderProbeDiagnosticKind::InvalidJob && Diagnostic.Detail.Contains(SheetDetail, ESearchCase::CaseSensitive);
+		})));
+	}
+
+	TEST_METHOD(SingleMomentIgnoresSheetGrid)
+	{
+		Job.Timeline = MakeTimeline(0.0, 0.0, 0.0);
+		Job.Resolution = SheetTooSmallResolution;
+		ASSERT_THAT(IsTrue(RenderProbeJobValidation::Validate(Job).IsEmpty()));
 	}
 };
 

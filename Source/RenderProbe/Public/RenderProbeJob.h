@@ -55,6 +55,8 @@ struct RENDERPROBE_API FRenderProbeTimeline
 {
 	GENERATED_BODY()
 
+	static constexpr double DefaultSimulationStepSeconds = 1.0 / 60.0;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RenderProbe", meta = (ClampMin = "0", ToolTip = "First moment in seconds. Must be finite, not negative, and a whole multiple of simulationStepSeconds."))
 	double StartSeconds = 0.0;
 
@@ -65,7 +67,7 @@ struct RENDERPROBE_API FRenderProbeTimeline
 	double StepSeconds = 0.0;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RenderProbe", meta = (ClampMin = "0", ToolTip = "Seconds of one Niagara simulation tick. Must be positive. Defaults to 1/60."))
-	double SimulationStepSeconds = 1.0 / 60.0;
+	double SimulationStepSeconds = DefaultSimulationStepSeconds;
 };
 
 USTRUCT(BlueprintType, meta = (ToolTip = "A camera every subject with a mesh or a Niagara system is captured from."))

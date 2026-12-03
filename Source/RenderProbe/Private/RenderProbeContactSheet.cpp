@@ -35,10 +35,7 @@ namespace RenderProbeContactSheet
 		for (int32 FrameIndex = 0; FrameIndex < Frames.Num(); ++FrameIndex)
 		{
 			const FIntRect Cell = GetCell(FrameIndex, Frames.Num(), SheetSize);
-			if (Cell.Width() <= 0 || Cell.Height() <= 0)
-			{
-				continue;
-			}
+			checkf(Cell.Width() > 0 && Cell.Height() > 0, TEXT("sheet size %dx%d is too small for %d frames"), SheetSize.X, SheetSize.Y, Frames.Num());
 			FImage Scaled;
 			FImageCore::ResizeImageAllocDest(Frames[FrameIndex], Scaled, Cell.Width(), Cell.Height(), ERawImageFormat::BGRA8, EGammaSpace::sRGB,
 				FImageCore::EResizeImageFilter::Box);
