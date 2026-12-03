@@ -62,7 +62,7 @@ namespace RenderProbeStageLocal
 	static constexpr const TCHAR* ManualMethodVolumeReason = TEXT("the volume sets the manual exposure method, which does not read the minimum and maximum brightness");
 	static constexpr const TCHAR* ManualProjectDefaultReason = TEXT("the volumes fix the brightness without an exposure method and the project's default exposure method (r.DefaultFeature.AutoExposure.Method) is manual, which does not read the minimum and maximum brightness; set a non-manual method on a volume or in the profile");
 	static constexpr const TCHAR* ProfileBrightnessWithoutMethodReason = TEXT("the profile's postProcess overrides the minimum or maximum auto exposure brightness without an exposure method while the world fixes the exposure; set autoExposureMethod in the profile as well");
-	static constexpr TCHAR ExposureNotReadyFormat[] = TEXT("the exposure read back from the GPU had not reached the view before the final render (exposure wait: %s)");
+	static constexpr const TCHAR* ExposureNotReadyDetail = TEXT("the exposure read back from the GPU had not reached the view before the final render, although the capture waited for the GPU to finish every earlier render");
 	static constexpr int32 CaptureViewIndex = 0;
 	static constexpr float NoMaxSimTime = 0.f;
 	static constexpr bool bResetOnActivate = true;
@@ -610,7 +610,7 @@ TValueOrError<ERenderProbeExposureSource, FRenderProbeDiagnostic> FRenderProbeSt
 	{
 		Scene->RemoveComponent(CaptureComponent);
 		return MakeError(FRenderProbeDiagnostic::Make(ERenderProbeDiagnosticKind::ExposureNotReady, FString(),
-			FString::Printf(RenderProbeStageLocal::ExposureNotReadyFormat, RenderProbeExposureWait::GetName(RenderProbeExposureWait::Get()))));
+			RenderProbeStageLocal::ExposureNotReadyDetail));
 	}
 	CaptureComponent->CaptureScene();
 
