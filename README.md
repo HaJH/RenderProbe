@@ -29,7 +29,7 @@ UnrealEditor-Cmd.exe <Project>.uproject -run=RenderProbe -schema=<schema file to
 - `-job=<file>` reads the job from a JSON file and runs it. Quote paths that contain spaces: `-job="C:/My Jobs/job.json"`.
 - `-out=<folder>` is optional and replaces the job's `outputDir`.
 - `-schema=<file>` cannot be combined with `-job=` or `-out=`.
-- `-AllowCommandletRendering` is required for any job that captures images or measures statistics, including a job whose items only measure statistics (no mesh). Without it the commandlet does not render and the engine creates no material resources; the result gets a `RenderingUnavailable` diagnostic and is not ok. A process without an RHI (`-nullrhi`) gets the same diagnostic.
+- `-AllowCommandletRendering` is required for any job that captures images or measures statistics, including a job whose items only measure statistics (no mesh). Without it the commandlet does not render and the engine creates no material resources; the result gets a `RenderingUnavailable` diagnostic and is not ok. A process without an RHI (`-nullrhi`) gets the same diagnostic. With the switch the commandlet also simulates and captures Niagara systems.
 - A job with `stats` on but without the switch gets one top-level `RenderingUnavailable` diagnostic for statistics and no statistics, instead of a `StatsUnavailable` diagnostic per material.
 
 The result is written to `<outputDir>/result.json` as with the other entry points, and is also printed to the log.
@@ -102,7 +102,8 @@ Niagara components of environment levels that activate automatically are run wit
 Limits:
 
 - GPU simulations are ticked through a temporary view, because the engine does not tick GPU Niagara for scene captures. GPU modules that read the scene depth, the view uniforms or the global distance field do not get the values of the capture camera.
-- The commandlet cannot capture Niagara: a commandlet world has no FX system. An item with a Niagara system gets a `NiagaraUnavailable` diagnostic and is not captured; environment Niagara components are captured without being simulated and the result gets one `NiagaraUnavailable` diagnostic that lists them. The same happens when `fx.Niagara.Batcher.TickFlush.Mode` is not 1, since queued GPU ticks then cannot be run before a capture.
+- Niagara needs `fx.Niagara.Batcher.TickFlush.Mode` to be 1, since queued GPU ticks otherwise cannot be run before a capture. When it is not 1, an item with a Niagara system gets a `NiagaraUnavailable` diagnostic and is not captured; environment Niagara components are captured without being simulated and the result gets one `NiagaraUnavailable` diagnostic that lists them.
+- The commandlet captures Niagara as the editor does when it runs with `-AllowCommandletRendering`; the engine creates no FX system for a commandlet world, so the plugin creates one for its preview world.
 
 ## What a job waits for before capturing
 

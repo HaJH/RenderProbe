@@ -12,7 +12,7 @@
 namespace RenderProbeNiagaraSetup
 {
 	static constexpr const TCHAR* TickFlushModeVariable = TEXT("fx.Niagara.Batcher.TickFlush.Mode");
-	static constexpr const TCHAR* NoFXSystemReason = TEXT("the world has no FX system, so Niagara systems never activate (commandlets do not create one)");
+	static constexpr const TCHAR* NoFXSystemReason = TEXT("the world has no FX system, so Niagara systems never activate");
 	static constexpr const TCHAR* TickFlushNotRunningReason = TEXT("fx.Niagara.Batcher.TickFlush.Mode is not 1, so queued GPU ticks cannot be run before a capture");
 
 	FRenderProbeNiagaraBoundsSources ReadBoundsSources(const TOptional<FBox>& Explicit, const UNiagaraSystem& System)

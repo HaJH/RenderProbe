@@ -21,6 +21,7 @@
 #include "Engine/TextureCube.h"
 #include "Engine/TextureRenderTarget2D.h"
 #include "Engine/World.h"
+#include "FXSystem.h"
 #include "HAL/IConsoleManager.h"
 #include "ImageCore.h"
 #include "ImageUtils.h"
@@ -177,7 +178,12 @@ FRenderProbeStage::FRenderProbeStage(const FRenderProbeProfileSettings& Settings
 
 	/** The preview world never ticks; only SetTime moves its time. */
 	SetWorldTime(CurrentTimeSeconds);
-	NiagaraUnavailable = RenderProbeNiagaraSetup::FindUnavailable(Scene->GetWorld()->FXSystem.IsValid(), RenderProbeNiagaraSetup::GetTickFlushMode());
+	UWorld* World = Scene->GetWorld();
+	if (!World->FXSystem.IsValid() && HasRenderScene())
+	{
+		World->FXSystem = FFXSystemInterface::Create(World->GetFeatureLevel(), World->Scene);
+	}
+	NiagaraUnavailable = RenderProbeNiagaraSetup::FindUnavailable(World->FXSystem.IsValid(), RenderProbeNiagaraSetup::GetTickFlushMode());
 
 	RenderTarget.Reset(NewObject<UTextureRenderTarget2D>(GetTransientPackage()));
 	RenderTarget->RenderTargetFormat = RTF_RGBA8_SRGB;
