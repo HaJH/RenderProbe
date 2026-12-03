@@ -34,19 +34,7 @@ public:
 	static TValueOrError<FRenderProbeJob, FRenderProbeResult> ReadJobFile(const FString& JobFilePath);
 
 private:
-	struct FSlotMaterial
-	{
-		FString Key;
-		UMaterialInterface* Material = nullptr;
-	};
-
-	struct FItemPlan
-	{
-		const FRenderProbeItem* Item = nullptr;
-		TArray<FSlotMaterial> Slots;
-		UObject* Mesh = nullptr;
-		TArray<UMaterialInterface*> RenderMaterials;
-	};
+	struct FItemPlan;
 
 	UObject* LoadAsset(const FString& Path);
 
@@ -66,6 +54,8 @@ private:
 	void PlanMeshSlots(const FRenderProbeItem& Item, UObject& Mesh, FItemPlan& OutPlan, FRenderProbeItemResult& OutItemResult);
 
 	void PlanLabeledMaterials(const FRenderProbeItem& Item, FItemPlan& OutPlan, FRenderProbeItemResult& OutItemResult);
+
+	void PlanNiagara(const FRenderProbeItem& Item, FItemPlan& OutPlan, FRenderProbeItemResult& OutItemResult);
 
 	UMaterialInterface* LoadMaterial(const FString& SlotKey, const FString& Path, FRenderProbeItemResult& OutItemResult);
 

@@ -3,7 +3,9 @@
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
 #include "JsonObjectConverter.h"
+#include "Math/Box.h"
 #include "Math/IntRect.h"
+#include "Math/Vector.h"
 #include "RenderProbeDiagnostic.h"
 #include "RenderProbeJob.h"
 #include "RenderProbeJson.h"
@@ -33,7 +35,11 @@ static constexpr const TCHAR* EnumField = TEXT("enum");
 static constexpr const TCHAR* DescriptionField = TEXT("description");
 static constexpr const TCHAR* ObjectType = TEXT("object");
 static constexpr const TCHAR* NumberType = TEXT("number");
-static constexpr const TCHAR* TimeSecondsKey = TEXT("timeSeconds");
+static constexpr const TCHAR* TimelineKey = TEXT("timeline");
+static constexpr const TCHAR* SimulationStepSecondsKey = TEXT("simulationStepSeconds");
+static constexpr const TCHAR* NiagaraParametersKey = TEXT("niagaraParameters");
+static constexpr const TCHAR* SampleParameterName = TEXT("User.Rate");
+static constexpr double SampleParameterValue = 2.0;
 static constexpr const TCHAR* DiagnosticsKey = TEXT("diagnostics");
 static constexpr const TCHAR* KindKey = TEXT("kind");
 static constexpr const TCHAR* PathSeparator = TEXT(".");
@@ -229,6 +235,9 @@ static FRenderProbeJob MakeFullJob()
 	Job.Cameras.AddDefaulted();
 	FRenderProbeItem& Item = Job.Items.AddDefaulted_GetRef();
 	Item.Materials.Add(SampleKey, SampleText);
+	Item.Niagara = SampleText;
+	Item.NiagaraParameters.JsonObject->SetNumberField(SampleParameterName, SampleParameterValue);
+	Item.NiagaraBounds = FBox(FVector::ZeroVector, FVector::OneVector);
 	Job.Compare.AddDefaulted();
 	return Job;
 }
@@ -237,7 +246,8 @@ static FRenderProbeResult MakeFullResult()
 {
 	FRenderProbeResult Result;
 	FRenderProbeItemResult& Item = Result.Items.AddDefaulted_GetRef();
-	Item.Images.Add(SampleKey, SampleText);
+	Item.Captures.AddDefaulted();
+	Item.Sheets.Add(SampleKey, SampleText);
 	Item.Stats.Add(SampleKey, FRenderProbeMaterialStats());
 	Item.Diagnostics.AddDefaulted();
 	FRenderProbeCompareResult& Compare = Result.Compare.AddDefaulted_GetRef();
@@ -271,17 +281,41 @@ TEST_CLASS(RenderProbeJobSchema, "RenderProbe.Unit.Job")
 		ASSERT_THAT(IsTrue(Gaps.MissingDescriptions.IsEmpty(), *FString::Join(Gaps.MissingDescriptions, ListSeparator)));
 	}
 
-	TEST_METHOD(ListsJobTimeSeconds)
+	TEST_METHOD(ListsJobTimelineSimulationStep)
 	{
 		const FJsonObject* JobSchema = FindObject(*Schemas, JobField);
 		ASSERT_THAT(IsNotNull(JobSchema));
 		const FJsonObject* JobProperties = FindObject(*JobSchema, PropertiesField);
 		ASSERT_THAT(IsNotNull(JobProperties));
-		const FJsonObject* TimeSecondsSchema = FindObject(*JobProperties, TimeSecondsKey);
-		ASSERT_THAT(IsNotNull(TimeSecondsSchema));
+		const FJsonObject* TimelineSchema = FindObject(*JobProperties, TimelineKey);
+		ASSERT_THAT(IsNotNull(TimelineSchema));
+		const FJsonObject* TimelineProperties = FindObject(*TimelineSchema, PropertiesField);
+		ASSERT_THAT(IsNotNull(TimelineProperties));
+		const FJsonObject* StepSchema = FindObject(*TimelineProperties, SimulationStepSecondsKey);
+		ASSERT_THAT(IsNotNull(StepSchema));
 		FString Type;
-		ASSERT_THAT(IsTrue(TimeSecondsSchema->TryGetStringField(TypeField, Type)));
+		ASSERT_THAT(IsTrue(StepSchema->TryGetStringField(TypeField, Type)));
 		ASSERT_THAT(AreEqual(FString(NumberType), Type));
+	}
+
+	TEST_METHOD(ListsItemNiagaraParametersAsAnyObject)
+	{
+		const FJsonObject* JobSchema = FindObject(*Schemas, JobField);
+		ASSERT_THAT(IsNotNull(JobSchema));
+		const FJsonObject* JobProperties = FindObject(*JobSchema, PropertiesField);
+		ASSERT_THAT(IsNotNull(JobProperties));
+		const FJsonObject* ItemsSchema = FindObject(*JobProperties, ItemsField);
+		ASSERT_THAT(IsNotNull(ItemsSchema));
+		const FJsonObject* ItemSchema = FindObject(*ItemsSchema, ItemsField);
+		ASSERT_THAT(IsNotNull(ItemSchema));
+		const FJsonObject* ItemProperties = FindObject(*ItemSchema, PropertiesField);
+		ASSERT_THAT(IsNotNull(ItemProperties));
+		const FJsonObject* ParametersSchema = FindObject(*ItemProperties, NiagaraParametersKey);
+		ASSERT_THAT(IsNotNull(ParametersSchema));
+		FString Type;
+		ASSERT_THAT(IsTrue(ParametersSchema->TryGetStringField(TypeField, Type)));
+		ASSERT_THAT(AreEqual(FString(ObjectType), Type));
+		ASSERT_THAT(IsFalse(ParametersSchema->HasField(PropertiesField)));
 	}
 
 	TEST_METHOD(DescribesEveryDiagnosticKind)

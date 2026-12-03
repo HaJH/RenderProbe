@@ -2,8 +2,10 @@
 
 #include "RenderProbeJobValidation.h"
 
+#include "Misc/Optional.h"
 #include "RenderProbeJob.h"
 #include "RenderProbeOutputPaths.h"
+#include "RenderProbeTimeline.h"
 
 namespace RenderProbeJobValidation
 {
@@ -90,12 +92,65 @@ namespace RenderProbeJobValidation
 		}
 	}
 
-	static void ValidateTimeSeconds(const double TimeSeconds, TArray<FRenderProbeDiagnostic>& OutDiagnostics)
+	static bool ValidateTimelineValues(const FRenderProbeTimeline& Timeline, TArray<FRenderProbeDiagnostic>& OutDiagnostics)
 	{
-		if (!FMath::IsFinite(TimeSeconds) || TimeSeconds < 0.0)
+		const int32 DiagnosticCount = OutDiagnostics.Num();
+		const bool bFinite = FMath::IsFinite(Timeline.StartSeconds) && FMath::IsFinite(Timeline.EndSeconds) && FMath::IsFinite(Timeline.StepSeconds)
+			&& FMath::IsFinite(Timeline.SimulationStepSeconds);
+		if (!bFinite)
 		{
-			AddInvalidJob(OutDiagnostics, FString::Printf(TEXT("timeSeconds %g is negative or not finite"), TimeSeconds));
+			AddInvalidJob(OutDiagnostics, TEXT("timeline has a value that is not finite"));
+			return false;
 		}
+		if (Timeline.StartSeconds < 0.0)
+		{
+			AddInvalidJob(OutDiagnostics, FString::Printf(TEXT("timeline startSeconds %g is negative"), Timeline.StartSeconds));
+		}
+		if (Timeline.EndSeconds < Timeline.StartSeconds)
+		{
+			AddInvalidJob(OutDiagnostics, FString::Printf(TEXT("timeline endSeconds %g is less than startSeconds %g"), Timeline.EndSeconds, Timeline.StartSeconds));
+		}
+		if (Timeline.SimulationStepSeconds <= 0.0)
+		{
+			AddInvalidJob(OutDiagnostics, FString::Printf(TEXT("timeline simulationStepSeconds %g is not positive"), Timeline.SimulationStepSeconds));
+		}
+		if (Timeline.StartSeconds < Timeline.EndSeconds)
+		{
+			if (Timeline.StepSeconds <= 0.0)
+			{
+				AddInvalidJob(OutDiagnostics, FString::Printf(TEXT("timeline stepSeconds %g is not positive while endSeconds is greater than startSeconds"), Timeline.StepSeconds));
+			}
+			else if (!RenderProbeTimeline::IsWholeMultiple(Timeline.EndSeconds - Timeline.StartSeconds, Timeline.StepSeconds))
+			{
+				AddInvalidJob(OutDiagnostics, FString::Printf(TEXT("timeline endSeconds - startSeconds (%g) is not a whole multiple of stepSeconds %g"),
+					Timeline.EndSeconds - Timeline.StartSeconds, Timeline.StepSeconds));
+			}
+		}
+		return OutDiagnostics.Num() == DiagnosticCount;
+	}
+
+	static TOptional<int32> ValidateTimeline(const FRenderProbeTimeline& Timeline, TArray<FRenderProbeDiagnostic>& OutDiagnostics)
+	{
+		if (!ValidateTimelineValues(Timeline, OutDiagnostics))
+		{
+			return {};
+		}
+		const TArray<double> Times = RenderProbeTimeline::GetTimes(Timeline);
+		for (const double Time : Times)
+		{
+			if (!RenderProbeTimeline::IsWholeMultiple(Time, Timeline.SimulationStepSeconds))
+			{
+				AddInvalidJob(OutDiagnostics, FString::Printf(TEXT("timeline moment %g is not a whole multiple of simulationStepSeconds %g"),
+					Time, Timeline.SimulationStepSeconds));
+				return {};
+			}
+		}
+		return Times.Num();
+	}
+
+	static bool IsCapturedItem(const FRenderProbeItem& Item)
+	{
+		return !Item.Mesh.IsEmpty() || !Item.Niagara.IsEmpty();
 	}
 
 	static void ValidateCameraFovs(const TArray<FRenderProbeCamera>& Cameras, TArray<FRenderProbeDiagnostic>& OutDiagnostics)
@@ -125,9 +180,9 @@ namespace RenderProbeJobValidation
 		{
 			AddInvalidJob(OutDiagnostics, FString::Printf(TEXT("compare '%s' refers to item '%s', which is not in items"), *Compare.Name, *TargetName));
 		}
-		else if (Target->Mesh.IsEmpty())
+		else if (!IsCapturedItem(*Target))
 		{
-			AddInvalidJob(OutDiagnostics, FString::Printf(TEXT("compare '%s' refers to item '%s', which has no mesh"), *Compare.Name, *TargetName));
+			AddInvalidJob(OutDiagnostics, FString::Printf(TEXT("compare '%s' refers to item '%s', which has no mesh and no Niagara system"), *Compare.Name, *TargetName));
 		}
 	}
 
@@ -135,9 +190,9 @@ namespace RenderProbeJobValidation
 	{
 		for (const FRenderProbeItem& Item : Job.Items)
 		{
-			if (Item.Mesh.IsEmpty() && !Item.bStats)
+			if (!IsCapturedItem(Item) && !Item.bStats)
 			{
-				AddInvalidJob(OutDiagnostics, FString::Printf(TEXT("item '%s' has no mesh and stats is false, so it would produce nothing"), *Item.Name));
+				AddInvalidJob(OutDiagnostics, FString::Printf(TEXT("item '%s' has no mesh, no Niagara system and stats is false, so it would produce nothing"), *Item.Name));
 			}
 		}
 
@@ -159,25 +214,30 @@ namespace RenderProbeJobValidation
 		PathsByLowerCase.Add(LowerCasePath, Path);
 	}
 
-	static void ValidateOutputPaths(const FRenderProbeJob& Job, TArray<FRenderProbeDiagnostic>& OutDiagnostics)
+	static void ValidateOutputPaths(const FRenderProbeJob& Job, const int32 TimeCount, TArray<FRenderProbeDiagnostic>& OutDiagnostics)
 	{
+		static constexpr int32 FirstTimeIndex = 0;
 		TMap<FString, FString> PathsByLowerCase;
 		for (const FRenderProbeItem& Item : Job.Items)
 		{
-			if (Item.Mesh.IsEmpty())
+			if (!IsCapturedItem(Item))
 			{
 				continue;
 			}
 			for (const FRenderProbeCamera& Camera : Job.Cameras)
 			{
-				AddOutputPath(PathsByLowerCase, RenderProbeOutputPaths::CapturePath(Job.OutputDir, Item.Name, Camera.Name), OutDiagnostics);
+				AddOutputPath(PathsByLowerCase, RenderProbeOutputPaths::CapturePath(Job.OutputDir, Item.Name, Camera.Name, FirstTimeIndex, TimeCount), OutDiagnostics);
+				if (TimeCount > 1)
+				{
+					AddOutputPath(PathsByLowerCase, RenderProbeOutputPaths::SheetPath(Job.OutputDir, Item.Name, Camera.Name), OutDiagnostics);
+				}
 			}
 		}
 		for (const FRenderProbeCompare& Compare : Job.Compare)
 		{
 			for (const FRenderProbeCamera& Camera : Job.Cameras)
 			{
-				AddOutputPath(PathsByLowerCase, RenderProbeOutputPaths::DiffPath(Job.OutputDir, Compare.Name, Camera.Name), OutDiagnostics);
+				AddOutputPath(PathsByLowerCase, RenderProbeOutputPaths::DiffPath(Job.OutputDir, Compare.Name, Camera.Name, FirstTimeIndex, TimeCount), OutDiagnostics);
 			}
 		}
 	}
@@ -192,13 +252,16 @@ namespace RenderProbeJobValidation
 			AddInvalidJob(Diagnostics, TEXT("outputDir is empty"));
 		}
 		ValidateResolution(Job.Resolution, Diagnostics);
-		ValidateTimeSeconds(Job.TimeSeconds, Diagnostics);
+		const TOptional<int32> TimeCount = ValidateTimeline(Job.Timeline, Diagnostics);
 		ValidateCameraFovs(Job.Cameras, Diagnostics);
 		ValidateListNames(TEXT("items"), Job.Items, Diagnostics);
 		ValidateListNames(TEXT("cameras"), Job.Cameras, Diagnostics);
 		ValidateListNames(TEXT("compare"), Job.Compare, Diagnostics);
 		ValidateItemsAndCompares(Job, Diagnostics);
-		ValidateOutputPaths(Job, Diagnostics);
+		if (TimeCount.IsSet())
+		{
+			ValidateOutputPaths(Job, TimeCount.GetValue(), Diagnostics);
+		}
 
 		return Diagnostics;
 	}

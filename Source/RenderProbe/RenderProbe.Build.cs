@@ -13,15 +13,17 @@ public class RenderProbe : ModuleRules
 			"Core",
 			"CoreUObject",
 			"Engine",
-			"EditorSubsystem"
+			"EditorSubsystem",
+			"JsonUtilities"
 		});
 
 		PrivateDependencyModuleNames.AddRange(new string[]
 		{
 			"ImageCore",
 			"Json",
-			"JsonUtilities",
 			"MaterialEditor",
+			"Niagara",
+			"NiagaraCore",
 			"RenderCore",
 			"RHI",
 			"ScreenShotComparisonTools"

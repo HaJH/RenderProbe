@@ -71,22 +71,54 @@ Every capture renders the scene at least three times and writes only the last re
 
 Between renders the capture waits for the GPU to finish the previous render, so the read-back exposure has arrived before the next render starts, on every run. Just before the final render the plugin checks that the read-back exposure has reached the capture; if it has not, the final render is skipped, the subject is not captured, and it gets an `ExposureNotReady` diagnostic.
 
-## Material time
+## Time
 
-`timeSeconds` is a job field (default `0`). Every capture of the job renders with this value as the time materials read: the game time and the real time of the `Time` material expression, in seconds. A job never advances time, so an animated material is captured at one fixed moment. To capture a different moment of a moving material (a panner, a pulse, a flipbook), run the job again with another `timeSeconds`. The value must be finite and not negative; otherwise the job is rejected with an `InvalidJob` diagnostic. The time applies only to the job's own preview world and changes no process-wide state.
+`timeline` is a job field that lists the moments every subject is captured at:
+
+- `startSeconds` (default `0`), `endSeconds` (default `0`) and `stepSeconds` (default `0`): the moments run from `startSeconds` to `endSeconds`, both included, `stepSeconds` apart. When start and end are equal there is one moment and `stepSeconds` is not read.
+- `simulationStepSeconds` (default `1/60`): the tick interval of Niagara simulations.
+
+The job is rejected with an `InvalidJob` diagnostic unless every value is finite, start is not negative, end is not less than start, the simulation step is positive, and, when end is greater than start, the step is positive and end minus start is a whole multiple of it. Every moment must also be a whole multiple of the simulation step, so that the simulation reaches each moment in whole ticks.
+
+For each subject the preview world starts at time 0 and moves forward to each moment in turn. At every moment the time materials read (the game time and real time of the `Time` material expression) is that moment, so an animated material (a panner, a pulse, a flipbook) is captured once per moment. Niagara systems are simulated tick by tick with the world time set to each tick's moment. The time applies only to the job's own preview world and changes no process-wide state.
+
+Files:
+
+- `<item>__<camera>__f<index>.png` for every moment, also when there is only one. The index starts at 0 and is padded with zeros to the digits of the moment count. The moment's time in seconds is in the capture's `timeSeconds` in the result.
+- `<item>__<camera>__sheet.png` when there are two or more moments and every moment of that camera was captured: a contact sheet of the moments in time order, row by row, in a grid of `ceil(sqrt(N))` columns. The sheet has the job's resolution, so each frame is scaled down into its cell.
+- `diff/<compare>__<camera>__f<index>.png` for comparisons, which run per moment.
+
+## Niagara
+
+An item can show a Niagara system with or instead of a mesh:
+
+- `niagara`: the Niagara system asset path. An item needs a mesh, a Niagara system, or `bStats`.
+- `niagaraParameters`: user parameter name to JSON value. The name may be written with or without the `User.` prefix. Values by parameter type: float - a number; int - a whole number; bool - `true` or `false`; vector 2/3/4 and position - an array of 2/3/4/3 numbers; color - an array of 3 (RGB, alpha 1) or 4 (RGBA) linear numbers; enum - an entry name or its value; material, static mesh, texture and object - an asset path whose asset is of that type. Other types (data interfaces, matrices, quaternions) cannot be set. A name that the system does not have, a value that does not fit, or an asset that does not load gives an `InvalidNiagaraParameter` diagnostic naming the parameter, the expected type and the value given, and the item is not captured.
+- `niagaraBounds`: `{min, max}` in the item's local space, used to frame the system with a `FitBounds` camera. Without it the camera uses the system's fixed bounds, and failing that the union of the emitters' fixed bounds when every enabled emitter has them. When none of these is available, a `FitBounds` camera gives a `NiagaraBoundsUnavailable` diagnostic and does not capture; an `Explicit` camera still captures. The camera frames the union of the mesh bounds and these bounds.
+- `niagaraVisibility`: `Include` (default) draws Niagara with everything else, `Exclude` draws no Niagara, and `Only` draws the Niagara components alone. It applies to the item's own system and to the Niagara components of environment levels. `Only` still keeps the sky, the sky atmosphere and the lights; it does not give an isolated effect on a black or transparent background.
+
+Niagara components of environment levels that activate automatically are run with the same settings as the subject's system (no scalability culling, no maximum simulation time) and are reset to their start for every subject.
+
+Limits:
+
+- GPU simulations are ticked through a temporary view, because the engine does not tick GPU Niagara for scene captures. GPU modules that read the scene depth, the view uniforms or the global distance field do not get the values of the capture camera.
+- The commandlet cannot capture Niagara: a commandlet world has no FX system. An item with a Niagara system gets a `NiagaraUnavailable` diagnostic and is not captured; environment Niagara components are captured without being simulated and the result gets one `NiagaraUnavailable` diagnostic that lists them. The same happens when `fx.Niagara.Batcher.TickFlush.Mode` is not 1, since queued GPU ticks then cannot be run before a capture.
 
 ## What a job waits for before capturing
 
 Before the first capture, the plugin waits for shader compilation to finish:
 
-- the materials of every subject (`items`), and
-- every other material the scene draws: the rig floor, the actors of streamed environment levels, decals, light functions, and post process materials of the world's volumes and of the profile.
+- the materials of every subject (`items`), including the materials of its Niagara system,
+- the scripts and GPU compute shaders of every subject's Niagara system, and
+- every other material the scene draws, including those of environment Niagara components: the rig floor, the actors of streamed environment levels, decals, light functions, and post process materials of the world's volumes and of the profile.
 
-Both waits share one limit, `waitTimeoutSeconds`. A subject whose materials are still compiling at the limit is not captured and gets a `Timeout` diagnostic. If scene materials are still compiling at the limit, the result gets one `Timeout` diagnostic that lists them, and the captures go ahead with the scene as it is.
+All waits share one limit, `waitTimeoutSeconds`. A subject whose materials or Niagara system are still compiling at the limit is not captured and gets a `Timeout` diagnostic. A Niagara system whose activation waits for shaders or pipeline states is activated again until it runs; a subject system still inactive at the limit gets a `Timeout` diagnostic and is not captured, and environment systems still inactive at the limit are listed in one `Timeout` diagnostic. If scene materials are still compiling at the limit, the result gets one `Timeout` diagnostic that lists them, and the captures go ahead with the scene as it is.
 
 ## Repeatability
 
 Running the same job twice gives the same pixels, also with a non-manual exposure method or local lights that blend toward the inverse exposure, because every capture waits for the read-back exposure (see "Capture count"). The one exception: Lumen and other stochastic lighting and shadowing effects can differ slightly from run to run. For pixel-exact comparisons, use a profile with Lumen turned off, and run the job twice first to confirm that the lighting of the scene itself repeats.
+
+Comparisons capture every compared subject twice at each moment to check that the render repeats; the second capture renders the same simulation state again and does not simulate again. Niagara systems repeat from run to run only when their simulation is deterministic: the plugin does not fix random seeds, so a system needs its own deterministic setting (fixed random seed) for two runs of a job to give the same particles.
 
 ## Status
 

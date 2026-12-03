@@ -168,17 +168,17 @@ TEST_CLASS(RenderProbeJobValidation, "RenderProbe.Integration.Job")
 		ASSERT_THAT(IsTrue(IsRejectedMentioning(RunJob(), TEXT("item 'missingSubject', which is not in items"))));
 	}
 
-	TEST_METHOD(CompareTargetWithoutMeshIsRejected)
+	TEST_METHOD(CompareTargetWithoutMeshOrNiagaraIsRejected)
 	{
 		Job.Items.Add(MakeStatsOnlyItem(TEXT("statsOnly"), true));
 		Job.Compare.Add(MakeCompare(TEXT("toStats"), SubjectA, TEXT("statsOnly")));
-		ASSERT_THAT(IsTrue(IsRejectedMentioning(RunJob(), TEXT("item 'statsOnly', which has no mesh"))));
+		ASSERT_THAT(IsTrue(IsRejectedMentioning(RunJob(), TEXT("item 'statsOnly', which has no mesh and no Niagara system"))));
 	}
 
-	TEST_METHOD(ItemWithoutMeshOrStatsIsRejected)
+	TEST_METHOD(ItemWithoutMeshNiagaraOrStatsIsRejected)
 	{
 		Job.Items.Add(MakeStatsOnlyItem(TEXT("idle"), false));
-		ASSERT_THAT(IsTrue(IsRejectedMentioning(RunJob(), TEXT("item 'idle' has no mesh and stats is false"))));
+		ASSERT_THAT(IsTrue(IsRejectedMentioning(RunJob(), TEXT("item 'idle' has no mesh, no Niagara system and stats is false"))));
 	}
 
 	TEST_METHOD(CapturePathsDifferingOnlyInCaseAreRejected)
@@ -186,7 +186,7 @@ TEST_CLASS(RenderProbeJobValidation, "RenderProbe.Integration.Job")
 		Job.Items.Add(MakeMeshItem(TEXT("SubjectA")));
 		const FRenderProbeResult Result = RunJob();
 		ASSERT_THAT(IsTrue(IsRejectedMentioning(Result, TEXT("output paths collide ignoring case"))));
-		ASSERT_THAT(IsTrue(IsRejectedMentioning(Result, TEXT("SubjectA__front.png"))));
+		ASSERT_THAT(IsTrue(IsRejectedMentioning(Result, TEXT("SubjectA__front__f0.png"))));
 	}
 
 	TEST_METHOD(CapturePathsJoinedAcrossSeparatorAreRejected)
@@ -195,7 +195,7 @@ TEST_CLASS(RenderProbeJobValidation, "RenderProbe.Integration.Job")
 		Job.Items.Add(MakeMeshItem(TEXT("pair")));
 		Job.Cameras.Add(MakeCamera(TEXT("cam")));
 		Job.Cameras.Add(MakeCamera(TEXT("_cam")));
-		ASSERT_THAT(IsTrue(IsRejectedMentioning(RunJob(), TEXT("pair___cam.png"))));
+		ASSERT_THAT(IsTrue(IsRejectedMentioning(RunJob(), TEXT("pair___cam__f0.png"))));
 	}
 
 	TEST_METHOD(DiffPathsJoinedAcrossSeparatorAreRejected)
@@ -204,7 +204,7 @@ TEST_CLASS(RenderProbeJobValidation, "RenderProbe.Integration.Job")
 		Job.Cameras.Add(MakeCamera(TEXT("_cam")));
 		Job.Compare.Add(MakeCompare(TEXT("diffed_"), SubjectA, SubjectB));
 		Job.Compare.Add(MakeCompare(TEXT("diffed"), SubjectA, SubjectB));
-		ASSERT_THAT(IsTrue(IsRejectedMentioning(RunJob(), TEXT("diffed___cam.png"))));
+		ASSERT_THAT(IsTrue(IsRejectedMentioning(RunJob(), TEXT("diffed___cam__f0.png"))));
 	}
 };
 

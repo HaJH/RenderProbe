@@ -4,6 +4,7 @@
 #include "RenderProbeDiagnostic.h"
 #include "RenderProbeJob.h"
 #include "RenderProbeJobValidation.h"
+#include "RenderProbeTimeline.h"
 
 #include <limits>
 
@@ -15,16 +16,35 @@ namespace RenderProbeJobTimeValidationTests
 {
 
 static constexpr const TCHAR* OutputDir = TEXT("C:/RenderProbeOut");
-static constexpr const TCHAR* TimeSecondsDetail = TEXT("timeSeconds");
-static constexpr double NegativeTimeSeconds = -0.5;
-static constexpr double PositiveTimeSeconds = 3.25;
+static constexpr const TCHAR* TimelineDetail = TEXT("timeline");
+static constexpr double NegativeSeconds = -0.5;
+static constexpr double PositiveSeconds = 3.25;
+static constexpr double HalfSecond = 0.5;
+static constexpr double QuarterSecond = 0.25;
+static constexpr double OneSecond = 1.0;
+static constexpr double TwoSeconds = 2.0;
+static constexpr double OffGridStepSeconds = 0.3;
+static constexpr double SixtiethSecond = 1.0 / 60.0;
+static constexpr double TenthSecond = 0.1;
+static constexpr double ThreeTenthsSecond = 0.3;
+static constexpr double OffSimulationGridSeconds = 0.01;
+static constexpr double TimeTolerance = 1e-9;
 
-static bool IsTimeRejected(const TArray<FRenderProbeDiagnostic>& Diagnostics)
+static bool IsTimelineRejected(const TArray<FRenderProbeDiagnostic>& Diagnostics)
 {
 	return Algo::AnyOf(Diagnostics, [](const FRenderProbeDiagnostic& Diagnostic)
 	{
-		return Diagnostic.Kind == ERenderProbeDiagnosticKind::InvalidJob && Diagnostic.Detail.Contains(TimeSecondsDetail, ESearchCase::CaseSensitive);
+		return Diagnostic.Kind == ERenderProbeDiagnosticKind::InvalidJob && Diagnostic.Detail.Contains(TimelineDetail, ESearchCase::CaseSensitive);
 	});
+}
+
+static FRenderProbeTimeline MakeTimeline(const double Start, const double End, const double Step)
+{
+	FRenderProbeTimeline Timeline;
+	Timeline.StartSeconds = Start;
+	Timeline.EndSeconds = End;
+	Timeline.StepSeconds = Step;
+	return Timeline;
 }
 
 TEST_CLASS(RenderProbeJobTimeValidation, "RenderProbe.Unit.Job")
@@ -37,28 +57,97 @@ TEST_CLASS(RenderProbeJobTimeValidation, "RenderProbe.Unit.Job")
 		Job.OutputDir = OutputDir;
 	}
 
-	TEST_METHOD(NegativeTimeIsRejectedAsInvalidJob)
+	TEST_METHOD(DefaultTimelinePasses)
 	{
-		Job.TimeSeconds = NegativeTimeSeconds;
-		ASSERT_THAT(IsTrue(IsTimeRejected(RenderProbeJobValidation::Validate(Job))));
-	}
-
-	TEST_METHOD(NonFiniteTimeIsRejectedAsInvalidJob)
-	{
-		Job.TimeSeconds = std::numeric_limits<double>::infinity();
-		ASSERT_THAT(IsTrue(IsTimeRejected(RenderProbeJobValidation::Validate(Job))));
-	}
-
-	TEST_METHOD(ZeroTimePasses)
-	{
-		Job.TimeSeconds = 0.0;
 		ASSERT_THAT(IsTrue(RenderProbeJobValidation::Validate(Job).IsEmpty()));
 	}
 
-	TEST_METHOD(PositiveTimePasses)
+	TEST_METHOD(SingleMomentPassesWithoutStep)
 	{
-		Job.TimeSeconds = PositiveTimeSeconds;
+		Job.Timeline = MakeTimeline(HalfSecond, HalfSecond, 0.0);
 		ASSERT_THAT(IsTrue(RenderProbeJobValidation::Validate(Job).IsEmpty()));
+	}
+
+	TEST_METHOD(DecimalStepsOnSimulationGridPass)
+	{
+		Job.Timeline = MakeTimeline(TenthSecond, ThreeTenthsSecond, TenthSecond);
+		Job.Timeline.SimulationStepSeconds = SixtiethSecond;
+		ASSERT_THAT(IsTrue(RenderProbeJobValidation::Validate(Job).IsEmpty()));
+	}
+
+	TEST_METHOD(NegativeStartIsRejected)
+	{
+		Job.Timeline = MakeTimeline(NegativeSeconds, NegativeSeconds, 0.0);
+		ASSERT_THAT(IsTrue(IsTimelineRejected(RenderProbeJobValidation::Validate(Job))));
+	}
+
+	TEST_METHOD(NonFiniteValueIsRejected)
+	{
+		Job.Timeline = MakeTimeline(0.0, std::numeric_limits<double>::infinity(), OneSecond);
+		ASSERT_THAT(IsTrue(IsTimelineRejected(RenderProbeJobValidation::Validate(Job))));
+	}
+
+	TEST_METHOD(EndBeforeStartIsRejected)
+	{
+		Job.Timeline = MakeTimeline(OneSecond, HalfSecond, QuarterSecond);
+		ASSERT_THAT(IsTrue(IsTimelineRejected(RenderProbeJobValidation::Validate(Job))));
+	}
+
+	TEST_METHOD(RangeWithoutPositiveStepIsRejected)
+	{
+		Job.Timeline = MakeTimeline(0.0, OneSecond, 0.0);
+		ASSERT_THAT(IsTrue(IsTimelineRejected(RenderProbeJobValidation::Validate(Job))));
+	}
+
+	TEST_METHOD(RangeNotWholeMultipleOfStepIsRejected)
+	{
+		Job.Timeline = MakeTimeline(0.0, OneSecond, OffGridStepSeconds);
+		ASSERT_THAT(IsTrue(IsTimelineRejected(RenderProbeJobValidation::Validate(Job))));
+	}
+
+	TEST_METHOD(NonPositiveSimulationStepIsRejected)
+	{
+		Job.Timeline.SimulationStepSeconds = 0.0;
+		ASSERT_THAT(IsTrue(IsTimelineRejected(RenderProbeJobValidation::Validate(Job))));
+	}
+
+	TEST_METHOD(MomentOffSimulationGridIsRejected)
+	{
+		Job.Timeline = MakeTimeline(OffSimulationGridSeconds, OffSimulationGridSeconds, 0.0);
+		ASSERT_THAT(IsTrue(IsTimelineRejected(RenderProbeJobValidation::Validate(Job))));
+	}
+};
+
+TEST_CLASS(RenderProbeTimelineTimes, "RenderProbe.Unit.Job")
+{
+	TEST_METHOD(EqualStartAndEndGiveOneMoment)
+	{
+		const TArray<double> Times = RenderProbeTimeline::GetTimes(MakeTimeline(PositiveSeconds, PositiveSeconds, 0.0));
+		ASSERT_THAT(AreEqual(1, Times.Num()));
+		ASSERT_THAT(IsNear(PositiveSeconds, Times[0], TimeTolerance));
+	}
+
+	TEST_METHOD(RangeIncludesBothEndsInOrder)
+	{
+		const TArray<double> Times = RenderProbeTimeline::GetTimes(MakeTimeline(HalfSecond, TwoSeconds, HalfSecond));
+		ASSERT_THAT(AreEqual(4, Times.Num()));
+		ASSERT_THAT(IsNear(0.5, Times[0], TimeTolerance));
+		ASSERT_THAT(IsNear(1.0, Times[1], TimeTolerance));
+		ASSERT_THAT(IsNear(1.5, Times[2], TimeTolerance));
+		ASSERT_THAT(IsNear(2.0, Times[3], TimeTolerance));
+	}
+
+	TEST_METHOD(LastMomentIsEndExactly)
+	{
+		const TArray<double> Times = RenderProbeTimeline::GetTimes(MakeTimeline(TenthSecond, ThreeTenthsSecond, TenthSecond));
+		ASSERT_THAT(AreEqual(3, Times.Num()));
+		ASSERT_THAT(IsTrue(Times.Last() == ThreeTenthsSecond));
+	}
+
+	TEST_METHOD(WholeMultipleAcceptsFloatingPointNoiseOnly)
+	{
+		ASSERT_THAT(IsTrue(RenderProbeTimeline::IsWholeMultiple(ThreeTenthsSecond, TenthSecond)));
+		ASSERT_THAT(IsFalse(RenderProbeTimeline::IsWholeMultiple(OneSecond, OffGridStepSeconds)));
 	}
 };
 

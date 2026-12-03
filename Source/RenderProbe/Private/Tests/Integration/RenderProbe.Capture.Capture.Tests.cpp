@@ -51,6 +51,14 @@ static constexpr double FloorCameraX = 600.0;
 static constexpr double FloorCameraZ = 200.0;
 static constexpr float StraightDownPitch = -90.f;
 static constexpr int32 MinDominantChannelLead = 64;
+static constexpr int32 OnlyTimeIndex = 0;
+static constexpr int32 SingleTimeCount = 1;
+
+static void SetSingleTime(FRenderProbeJob& Job, const double TimeSeconds)
+{
+	Job.Timeline.StartSeconds = TimeSeconds;
+	Job.Timeline.EndSeconds = TimeSeconds;
+}
 
 static FRenderProbeJob MakeCubeJob(const FString& OutputDir, const UMaterialInterface* Material)
 {
@@ -81,7 +89,15 @@ static FRenderProbeResult RunJob(const FRenderProbeJob& Job)
 
 static const FString* FindCapture(const FRenderProbeResult& Result)
 {
-	return Result.Items.Num() == 1 ? Result.Items[0].Images.Find(CameraName) : nullptr;
+	if (Result.Items.Num() != 1)
+	{
+		return nullptr;
+	}
+	const FRenderProbeCapture* Capture = Result.Items[0].Captures.FindByPredicate([](const FRenderProbeCapture& Candidate)
+	{
+		return Candidate.Camera == CameraName;
+	});
+	return Capture ? &Capture->Image : nullptr;
 }
 
 static bool HaveSamePixels(const FImage& A, const FImage& B)
@@ -142,7 +158,7 @@ TEST_CLASS(RenderProbeCapture, "RenderProbe.Integration.Capture")
 		{
 			return;
 		}
-		const FString CapturePath = RenderProbeOutputPaths::CapturePath(FirstOutputDir.Get(), SubjectName, CameraName);
+		const FString CapturePath = RenderProbeOutputPaths::CapturePath(FirstOutputDir.Get(), SubjectName, CameraName, OnlyTimeIndex, SingleTimeCount);
 		ASSERT_THAT(IsTrue(IFileManager::Get().MakeDirectory(*CapturePath, true)));
 
 		const FRenderProbeResult Result = RunJob(MakeCubeJob(FirstOutputDir.Get(), nullptr));
@@ -190,9 +206,9 @@ TEST_CLASS(RenderProbeCapture, "RenderProbe.Integration.Capture")
 		const TStrongObjectPtr<UMaterial> TimeColor(RenderProbeTestMaterials::CreateTimeColorMaterial());
 
 		FRenderProbeJob EarlierJob = MakeCubeJob(FirstOutputDir.Get(), TimeColor.Get());
-		EarlierJob.TimeSeconds = EarlierTimeSeconds;
+		SetSingleTime(EarlierJob, EarlierTimeSeconds);
 		FRenderProbeJob LaterJob = MakeCubeJob(SecondOutputDir.Get(), TimeColor.Get());
-		LaterJob.TimeSeconds = LaterTimeSeconds;
+		SetSingleTime(LaterJob, LaterTimeSeconds);
 
 		FImage EarlierImage;
 		FImage LaterImage;
@@ -209,9 +225,9 @@ TEST_CLASS(RenderProbeCapture, "RenderProbe.Integration.Capture")
 		const TStrongObjectPtr<UMaterial> TimeColor(RenderProbeTestMaterials::CreateTimeColorMaterial());
 
 		FRenderProbeJob FirstJob = MakeCubeJob(FirstOutputDir.Get(), TimeColor.Get());
-		FirstJob.TimeSeconds = LaterTimeSeconds;
+		SetSingleTime(FirstJob, LaterTimeSeconds);
 		FRenderProbeJob SecondJob = MakeCubeJob(SecondOutputDir.Get(), TimeColor.Get());
-		SecondJob.TimeSeconds = LaterTimeSeconds;
+		SetSingleTime(SecondJob, LaterTimeSeconds);
 
 		FImage FirstImage;
 		FImage SecondImage;

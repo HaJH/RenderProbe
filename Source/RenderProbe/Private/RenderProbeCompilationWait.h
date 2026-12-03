@@ -3,8 +3,10 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Templates/Function.h"
 
 class FMaterialResource;
+class UNiagaraSystem;
 
 namespace RenderProbeCompilationWait
 {
@@ -13,4 +15,8 @@ namespace RenderProbeCompilationWait
 
 	/** Returns whether every asset compilation, shaders included, finished before Deadline (in FPlatformTime::Seconds). */
 	bool WaitForAllAssets(double Deadline);
+
+	bool WaitForNiagaraSystem(UNiagaraSystem& System, double Deadline);
+
+	bool WaitUntil(TFunctionRef<bool()> IsDone, double Deadline);
 }

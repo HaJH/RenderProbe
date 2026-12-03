@@ -6,7 +6,9 @@
 #include "Components/DecalComponent.h"
 #include "Components/DirectionalLightComponent.h"
 #include "Components/LightComponent.h"
+#include "Components/MeshComponent.h"
 #include "Components/PrimitiveComponent.h"
+#include "Components/SceneCaptureComponent.h"
 #include "Components/SceneCaptureComponent2D.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/SkyAtmosphereComponent.h"
@@ -24,7 +26,12 @@
 #include "ImageUtils.h"
 #include "Interfaces/Interface_PostProcessVolume.h"
 #include "Materials/MaterialInterface.h"
+#include "Math/BoxSphereBounds.h"
+#include "NiagaraComponent.h"
+#include "NiagaraSystem.h"
+#include "NiagaraWorldManager.h"
 #include "PreviewScene.h"
+#include "RenderProbeCompilationWait.h"
 #include "RenderProbeExposureWait.h"
 #include "RenderProbeJob.h"
 #include "RenderingThread.h"
@@ -56,6 +63,10 @@ namespace RenderProbeStageLocal
 	static constexpr const TCHAR* ProfileBrightnessWithoutMethodReason = TEXT("the profile's postProcess overrides the minimum or maximum auto exposure brightness without an exposure method while the world fixes the exposure; set autoExposureMethod in the profile as well");
 	static constexpr TCHAR ExposureNotReadyFormat[] = TEXT("the exposure read back from the GPU had not reached the view before the final render (exposure wait: %s)");
 	static constexpr int32 CaptureViewIndex = 0;
+	static constexpr float NoMaxSimTime = 0.f;
+	static constexpr bool bResetOnActivate = true;
+	static constexpr bool bWaitForGpu = false;
+	static constexpr TCHAR NiagaraBoundsUnavailableFormat[] = TEXT("camera '%s' frames the subject's bounds, and its Niagara system %s has no niagaraBounds, no fixed bounds and not every emitter has fixed bounds");
 
 	static FTransform ToTransform(const FRenderProbeTransform& Transform)
 	{
@@ -152,10 +163,11 @@ namespace RenderProbeStageLocal
 }
 
 FRenderProbeStage::FRenderProbeStage(const FRenderProbeProfileSettings& Settings, const FRenderProbeStageAssets& Assets, const FIntPoint InResolution,
-	const double TimeSeconds)
+	const double InSimulationStepSeconds)
 	: CaptureSetup(RenderProbeCaptureSetup::Make(Settings))
 	, SubjectTransform(Settings.SubjectTransform.Rotation, Settings.SubjectTransform.Location)
 	, Resolution(InResolution)
+	, SimulationStepSeconds(InSimulationStepSeconds)
 {
 	Scene = MakeUnique<FPreviewScene>(FPreviewScene::ConstructionValues()
 		.SetCreateDefaultLighting(false)
@@ -163,11 +175,9 @@ FRenderProbeStage::FRenderProbeStage(const FRenderProbeProfileSettings& Settings
 		.SetTransactional(false)
 		.AllowLumenPrimitiveTrackingInPreviewWorld(CaptureSetup.bUsesLumen));
 
-	/** The preview world never ticks, so the time set here is the time every capture of this stage renders with. */
-	UWorld* World = Scene->GetWorld();
-	World->TimeSeconds = TimeSeconds;
-	World->UnpausedTimeSeconds = TimeSeconds;
-	World->RealTimeSeconds = TimeSeconds;
+	/** The preview world never ticks; only SetTime moves its time. */
+	SetWorldTime(CurrentTimeSeconds);
+	NiagaraUnavailable = RenderProbeNiagaraSetup::FindUnavailable(Scene->GetWorld()->FXSystem.IsValid(), RenderProbeNiagaraSetup::GetTickFlushMode());
 
 	RenderTarget.Reset(NewObject<UTextureRenderTarget2D>(GetTransientPackage()));
 	RenderTarget->RenderTargetFormat = RTF_RGBA8_SRGB;
@@ -269,7 +279,60 @@ TArray<FString> FRenderProbeStage::StreamLevels(const TArray<FRenderProbeStageLe
 	}
 
 	World->FlushLevelStreaming(EFlushLevelStreamingType::Full);
+	CollectEnvironmentNiagara();
 	return FailedLevels;
+}
+
+void FRenderProbeStage::CollectEnvironmentNiagara()
+{
+	const UWorld* World = Scene->GetWorld();
+	for (UNiagaraComponent* Component : TObjectRange<UNiagaraComponent>())
+	{
+		if (RenderProbeStageLocal::IsRegisteredIn(*Component, *World) && Component->bAutoActivate && !SubjectNiagara.Contains(Component))
+		{
+			EnvironmentNiagara.AddUnique(Component);
+		}
+	}
+	if (NiagaraUnavailable.IsSet())
+	{
+		return;
+	}
+	for (UNiagaraComponent* Component : EnvironmentNiagara)
+	{
+		ConfigureNiagara(*Component);
+	}
+}
+
+void FRenderProbeStage::ConfigureNiagara(UNiagaraComponent& Component) const
+{
+	Component.SetForceSolo(true);
+	Component.SetAllowScalability(false);
+	Component.SetMaxSimTime(RenderProbeStageLocal::NoMaxSimTime);
+}
+
+TArray<UNiagaraComponent*> FRenderProbeStage::GetAllNiagara() const
+{
+	TArray<UNiagaraComponent*> Components = EnvironmentNiagara;
+	Components.Append(SubjectNiagara);
+	return Components;
+}
+
+TArray<FString> FRenderProbeStage::GetEnvironmentNiagaraNames() const
+{
+	TArray<FString> Names;
+	for (const UNiagaraComponent* Component : EnvironmentNiagara)
+	{
+		Names.Add(Component->GetPathName());
+	}
+	return Names;
+}
+
+void FRenderProbeStage::SetWorldTime(const double Seconds)
+{
+	UWorld* World = Scene->GetWorld();
+	World->TimeSeconds = Seconds;
+	World->UnpausedTimeSeconds = Seconds;
+	World->RealTimeSeconds = Seconds;
 }
 
 TArray<UMaterialInterface*> FRenderProbeStage::CollectSceneMaterials() const
@@ -325,6 +388,16 @@ TArray<UMaterialInterface*> FRenderProbeStage::CollectSceneMaterials() const
 		}
 	}
 	AddBlendables(CaptureSetup.PostProcess);
+	for (const UNiagaraComponent* Component : EnvironmentNiagara)
+	{
+		if (const UNiagaraSystem* System = Component->GetAsset())
+		{
+			for (UMaterialInterface* Material : RenderProbeNiagaraSetup::CollectMaterials(*System))
+			{
+				AddMaterial(Material);
+			}
+		}
+	}
 	return Materials;
 }
 
@@ -333,23 +406,121 @@ void FRenderProbeStage::UpdateEnvironmentCaptures()
 	Scene->UpdateCaptureContents();
 }
 
-UMeshComponent* FRenderProbeStage::PlaceSubject(UObject& Mesh, const TArray<UMaterialInterface*>& SlotMaterials, const FRenderProbeTransform& Transform)
+FRenderProbeSubject FRenderProbeStage::PlaceSubject(const FRenderProbeSubjectSource& Source)
 {
-	UMeshComponent* Component = RenderProbeStageLocal::CreateMeshComponent(Mesh);
-	for (int32 SlotIndex = 0; SlotIndex < SlotMaterials.Num(); ++SlotIndex)
+	const FTransform Placement = RenderProbeStageLocal::ToTransform(Source.Transform) * SubjectTransform;
+	FRenderProbeSubject Subject;
+	Subject.NiagaraBounds = Source.NiagaraBounds;
+	Subject.Visibility = Source.Visibility;
+
+	if (Source.Mesh)
 	{
-		if (SlotMaterials[SlotIndex])
+		Subject.Mesh = RenderProbeStageLocal::CreateMeshComponent(*Source.Mesh);
+		for (int32 SlotIndex = 0; SlotIndex < Source.SlotMaterials.Num(); ++SlotIndex)
 		{
-			Component->SetMaterial(SlotIndex, SlotMaterials[SlotIndex]);
+			if (Source.SlotMaterials[SlotIndex])
+			{
+				Subject.Mesh->SetMaterial(SlotIndex, Source.SlotMaterials[SlotIndex]);
+			}
 		}
+		Scene->AddComponent(Subject.Mesh, Placement);
 	}
-	Scene->AddComponent(Component, RenderProbeStageLocal::ToTransform(Transform) * SubjectTransform);
-	return Component;
+
+	if (Source.Niagara)
+	{
+		check(!NiagaraUnavailable.IsSet());
+		Subject.Niagara = NewObject<UNiagaraComponent>(GetTransientPackage());
+		Subject.Niagara->bAutoActivate = false;
+		Subject.Niagara->SetAsset(Source.Niagara);
+		RenderProbeNiagaraParameters::Apply(*Subject.Niagara, Source.NiagaraParameters);
+		ConfigureNiagara(*Subject.Niagara);
+		Scene->AddComponent(Subject.Niagara, Placement);
+		Subject.Niagara->Activate(RenderProbeStageLocal::bResetOnActivate);
+		SubjectNiagara.Add(Subject.Niagara);
+	}
+	return Subject;
 }
 
-void FRenderProbeStage::RemoveSubject(UMeshComponent& Subject)
+void FRenderProbeStage::RemoveSubject(const FRenderProbeSubject& Subject)
 {
-	Scene->RemoveComponent(&Subject);
+	if (Subject.Mesh)
+	{
+		Scene->RemoveComponent(Subject.Mesh);
+	}
+	if (Subject.Niagara)
+	{
+		SubjectNiagara.Remove(Subject.Niagara);
+		Scene->RemoveComponent(Subject.Niagara);
+	}
+}
+
+void FRenderProbeStage::BeginTimeline()
+{
+	CurrentTimeSeconds = 0.0;
+	SetWorldTime(CurrentTimeSeconds);
+	if (NiagaraUnavailable.IsSet())
+	{
+		return;
+	}
+	for (UNiagaraComponent* Component : GetAllNiagara())
+	{
+		Component->ResetSystem();
+	}
+}
+
+TArray<const UNiagaraComponent*> FRenderProbeStage::WaitForNiagaraActivation(const double Deadline)
+{
+	if (NiagaraUnavailable.IsSet())
+	{
+		return {};
+	}
+	const TArray<UNiagaraComponent*> Components = GetAllNiagara();
+	TArray<const UNiagaraComponent*> Inactive;
+	RenderProbeCompilationWait::WaitUntil([&Components, &Inactive]()
+	{
+		Inactive.Reset();
+		for (UNiagaraComponent* Component : Components)
+		{
+			if (!Component->IsActive())
+			{
+				Component->Activate(RenderProbeStageLocal::bResetOnActivate);
+			}
+			if (!Component->IsActive())
+			{
+				Inactive.Add(Component);
+			}
+		}
+		return Inactive.IsEmpty();
+	}, Deadline);
+	return Inactive;
+}
+
+void FRenderProbeStage::SetTime(const double Seconds)
+{
+	check(Seconds >= CurrentTimeSeconds);
+	const TArray<UNiagaraComponent*> Components = NiagaraUnavailable.IsSet() ? TArray<UNiagaraComponent*>() : GetAllNiagara();
+	if (!Components.IsEmpty())
+	{
+		const int32 TickCount = FMath::RoundToInt32((Seconds - CurrentTimeSeconds) / SimulationStepSeconds);
+		for (int32 Tick = 1; Tick <= TickCount; ++Tick)
+		{
+			SetWorldTime(CurrentTimeSeconds + Tick * SimulationStepSeconds);
+			for (UNiagaraComponent* Component : Components)
+			{
+				Component->AdvanceSimulation(1, static_cast<float>(SimulationStepSeconds));
+			}
+		}
+	}
+	CurrentTimeSeconds = Seconds;
+	SetWorldTime(CurrentTimeSeconds);
+	if (!Components.IsEmpty())
+	{
+		UWorld* World = Scene->GetWorld();
+		World->SendAllEndOfFrameUpdates();
+		FNiagaraWorldManager* WorldManager = FNiagaraWorldManager::Get(World);
+		check(WorldManager);
+		WorldManager->FlushComputeAndDeferredQueues(RenderProbeStageLocal::bWaitForGpu);
+	}
 }
 
 TValueOrError<FRenderProbeResolvedExposure, FString> FRenderProbeStage::ResolveExposure() const
@@ -386,9 +557,14 @@ TValueOrError<FRenderProbeResolvedExposure, FString> FRenderProbeStage::ResolveE
 	return MakeError(FString::Printf(RenderProbeStageLocal::VolumeExposureFailureFormat, *VolumeNames[WorldExposure.VolumeIndex.GetValue()], Reason));
 }
 
-TValueOrError<ERenderProbeExposureSource, FRenderProbeDiagnostic> FRenderProbeStage::Capture(const UMeshComponent& Subject, const FRenderProbeCamera& Camera,
+TValueOrError<ERenderProbeExposureSource, FRenderProbeDiagnostic> FRenderProbeStage::Capture(const FRenderProbeSubject& Subject, const FRenderProbeCamera& Camera,
 	const FString& FilePath)
 {
+	TValueOrError<FTransform, FRenderProbeDiagnostic> CameraTransform = MakeCameraTransform(Subject, Camera);
+	if (CameraTransform.HasError())
+	{
+		return MakeError(CameraTransform.StealError());
+	}
 	TValueOrError<FRenderProbeResolvedExposure, FString> Exposure = ResolveExposure();
 	if (Exposure.HasError())
 	{
@@ -404,9 +580,19 @@ TValueOrError<ERenderProbeExposureSource, FRenderProbeDiagnostic> FRenderProbeSt
 	CaptureComponent->FOVAngle = Camera.Fov;
 	CaptureComponent->PostProcessSettings = Exposure.GetValue().PostProcess;
 	CaptureComponent->PostProcessBlendWeight = 1.f;
-	Scene->AddComponent(CaptureComponent, MakeCameraTransform(Subject, Camera));
+	Scene->AddComponent(CaptureComponent, CameraTransform.GetValue());
 	CaptureComponent->ShowFlags.SetTemporalAA(false);
 	CaptureComponent->ShowFlags.SetMotionBlur(false);
+	const FRenderProbeNiagaraCaptureFilter NiagaraFilter = RenderProbeNiagaraSetup::MakeCaptureFilter(Subject.Visibility);
+	CaptureComponent->ShowFlags.SetNiagara(NiagaraFilter.bShowNiagara);
+	if (NiagaraFilter.bShowOnlyNiagara)
+	{
+		CaptureComponent->PrimitiveRenderMode = ESceneCapturePrimitiveRenderMode::PRM_UseShowOnlyList;
+		for (UNiagaraComponent* Component : GetAllNiagara())
+		{
+			CaptureComponent->ShowOnlyComponent(Component);
+		}
+	}
 
 	const int32 FinalCaptureIndex = CaptureSetup.CaptureCount - 1;
 	for (int32 CaptureIndex = 0; CaptureIndex < FinalCaptureIndex; ++CaptureIndex)
@@ -437,16 +623,33 @@ TValueOrError<ERenderProbeExposureSource, FRenderProbeDiagnostic> FRenderProbeSt
 	return MakeValue(Exposure.GetValue().Source);
 }
 
-FTransform FRenderProbeStage::MakeCameraTransform(const UMeshComponent& Subject, const FRenderProbeCamera& Camera) const
+TValueOrError<FTransform, FRenderProbeDiagnostic> FRenderProbeStage::MakeCameraTransform(const FRenderProbeSubject& Subject, const FRenderProbeCamera& Camera) const
 {
 	if (Camera.Mode == ERenderProbeCameraMode::Explicit)
 	{
-		return FTransform(Camera.Rotation, Camera.Location);
+		return MakeValue(FTransform(Camera.Rotation, Camera.Location));
 	}
+
+	TOptional<FBoxSphereBounds> Bounds;
+	if (Subject.Mesh)
+	{
+		Bounds = Subject.Mesh->Bounds;
+	}
+	if (Subject.Niagara)
+	{
+		if (!Subject.NiagaraBounds.IsSet())
+		{
+			return MakeError(FRenderProbeDiagnostic::Make(ERenderProbeDiagnosticKind::NiagaraBoundsUnavailable, FString(),
+				FString::Printf(RenderProbeStageLocal::NiagaraBoundsUnavailableFormat, *Camera.Name, *GetPathNameSafe(Subject.Niagara->GetAsset()))));
+		}
+		const FBoxSphereBounds NiagaraBounds(Subject.NiagaraBounds->TransformBy(Subject.Niagara->GetComponentTransform()));
+		Bounds = Bounds.IsSet() ? Union(Bounds.GetValue(), NiagaraBounds) : NiagaraBounds;
+	}
+	check(Bounds.IsSet());
 
 	const double HalfHorizontalFov = FMath::DegreesToRadians(Camera.Fov * RenderProbeStageLocal::Half);
 	const double HalfVerticalFov = FMath::Atan(FMath::Tan(HalfHorizontalFov) * Resolution.Y / Resolution.X);
-	const double Distance = Subject.Bounds.SphereRadius / FMath::Sin(FMath::Min(HalfHorizontalFov, HalfVerticalFov));
+	const double Distance = Bounds->SphereRadius / FMath::Sin(FMath::Min(HalfHorizontalFov, HalfVerticalFov));
 	const FRotator Rotation(Camera.Pitch, Camera.Yaw, 0.f);
-	return FTransform(Rotation, Subject.Bounds.Origin - Rotation.Vector() * Distance);
+	return MakeValue(FTransform(Rotation, Bounds->Origin - Rotation.Vector() * Distance));
 }

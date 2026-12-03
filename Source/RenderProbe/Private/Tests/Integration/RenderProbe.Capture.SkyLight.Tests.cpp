@@ -70,7 +70,11 @@ static bool LoadCapture(const FString& OutputDir, const float SkyLightIntensity,
 {
 	const TStrongObjectPtr<URenderProbeRunner> Runner(NewObject<URenderProbeRunner>());
 	const FRenderProbeResult Result = Runner->Run(MakeBackLitCubeJob(OutputDir, SkyLightIntensity, Floor));
-	const FString* CapturePath = Result.Items.Num() == 1 ? Result.Items[0].Images.Find(CameraName) : nullptr;
+	const FRenderProbeCapture* Capture = Result.Items.Num() == 1 ? Result.Items[0].Captures.FindByPredicate([](const FRenderProbeCapture& Candidate)
+	{
+		return Candidate.Camera == CameraName;
+	}) : nullptr;
+	const FString* CapturePath = Capture ? &Capture->Image : nullptr;
 	if (!CapturePath || !FImageUtils::LoadImage(**CapturePath, OutImage))
 	{
 		return false;

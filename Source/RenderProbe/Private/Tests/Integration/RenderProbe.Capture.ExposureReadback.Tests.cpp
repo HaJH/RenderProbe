@@ -36,7 +36,7 @@ static constexpr const TCHAR* CubeMeshPath = TEXT("/Engine/BasicShapes/Cube.Cube
 static constexpr TCHAR CaptureFileFormat[] = TEXT("capture_%d.png");
 static constexpr int32 SmallResolutionX = 64;
 static constexpr int32 SmallResolutionY = 48;
-static constexpr double TimeSeconds = 0.0;
+static constexpr double SimulationStepSeconds = 1.0 / 60.0;
 static constexpr double CompilationTimeoutSeconds = 60.0;
 static constexpr int32 RepeatCount = 5;
 static constexpr float FullInverseExposureBlend = 1.f;
@@ -66,19 +66,22 @@ TEST_CLASS(RenderProbeExposureReadback, "RenderProbe.Integration.Capture")
 		FRenderProbeProfileSettings Settings;
 		Settings.Rig.bEnabled = false;
 		Settings.Lumen.bEnabled = false;
-		FRenderProbeStage Stage(Settings, FRenderProbeStageAssets(), FIntPoint(SmallResolutionX, SmallResolutionY), TimeSeconds);
+		FRenderProbeStage Stage(Settings, FRenderProbeStageAssets(), FIntPoint(SmallResolutionX, SmallResolutionY), SimulationStepSeconds);
 		ASSERT_THAT(IsTrue(Stage.HasRenderScene()));
 
-		UMeshComponent* Subject = Stage.PlaceSubject(*Cube, TArray<UMaterialInterface*>(), FRenderProbeTransform());
+		FRenderProbeSubjectSource Source;
+		Source.Mesh = Cube;
+		const FRenderProbeSubject Subject = Stage.PlaceSubject(Source);
+		ASSERT_THAT(IsNotNull(Subject.Mesh));
 		const TStrongObjectPtr<UPointLightComponent> Light(NewObject<UPointLightComponent>(GetTransientPackage()));
 		Light->SetMobility(EComponentMobility::Movable);
 		Light->SetInverseExposureBlend(FullInverseExposureBlend);
 		Light->SetWorldLocation(FVector(LightX, 0.0, LightZ));
-		Light->RegisterComponentWithWorld(Subject->GetWorld());
+		Light->RegisterComponentWithWorld(Subject.Mesh->GetWorld());
 		ON_SCOPE_EXIT
 		{
 			Light->UnregisterComponent();
-			Stage.RemoveSubject(*Subject);
+			Stage.RemoveSubject(Subject);
 		};
 		ASSERT_THAT(IsTrue(RenderProbeCompilationWait::WaitForAllAssets(FPlatformTime::Seconds() + CompilationTimeoutSeconds)));
 
@@ -87,7 +90,7 @@ TEST_CLASS(RenderProbeExposureReadback, "RenderProbe.Integration.Capture")
 		for (int32 RepeatIndex = 0; RepeatIndex < RepeatCount; ++RepeatIndex)
 		{
 			const FString FilePath = FPaths::Combine(OutputDir.Get(), FString::Printf(CaptureFileFormat, RepeatIndex));
-			const TValueOrError<ERenderProbeExposureSource, FRenderProbeDiagnostic> Captured = Stage.Capture(*Subject, Camera, FilePath);
+			const TValueOrError<ERenderProbeExposureSource, FRenderProbeDiagnostic> Captured = Stage.Capture(Subject, Camera, FilePath);
 			ASSERT_THAT(IsTrue(Captured.HasValue(), Captured.HasError() ? *Captured.GetError().Detail : TEXT("")));
 			ASSERT_THAT(IsTrue(FImageUtils::LoadImage(*FilePath, Images.AddDefaulted_GetRef())));
 		}

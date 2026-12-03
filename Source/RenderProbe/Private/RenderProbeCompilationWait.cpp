@@ -6,13 +6,14 @@
 #include "HAL/PlatformProcess.h"
 #include "HAL/PlatformTime.h"
 #include "MaterialShared.h"
+#include "NiagaraSystem.h"
 #include "Templates/Function.h"
 
 namespace RenderProbeCompilationWait
 {
 	static constexpr float PollIntervalSeconds = 0.05f;
 
-	static bool PollUntil(const TFunctionRef<bool()> IsDone, const double Deadline)
+	bool WaitUntil(const TFunctionRef<bool()> IsDone, const double Deadline)
 	{
 		while (!IsDone())
 		{
@@ -50,7 +51,7 @@ namespace RenderProbeCompilationWait
 		}
 
 		TSet<const FMaterialResource*> Unfinished;
-		PollUntil([&Unfinished, &Resources]()
+		WaitUntil([&Unfinished, &Resources]()
 		{
 			Unfinished = CollectUnfinished(Resources);
 			return Unfinished.IsEmpty();
@@ -60,6 +61,16 @@ namespace RenderProbeCompilationWait
 
 	bool WaitForAllAssets(const double Deadline)
 	{
-		return PollUntil([]() { return FAssetCompilingManager::Get().GetNumRemainingAssets() == 0; }, Deadline);
+		return WaitUntil([]() { return FAssetCompilingManager::Get().GetNumRemainingAssets() == 0; }, Deadline);
+	}
+
+	bool WaitForNiagaraSystem(UNiagaraSystem& System, const double Deadline)
+	{
+		static constexpr bool bIncludingGpuShaders = true;
+		return WaitUntil([&System]()
+		{
+			System.PollForCompilationComplete();
+			return !System.HasOutstandingCompilationRequests(bIncludingGpuShaders);
+		}, Deadline);
 	}
 }

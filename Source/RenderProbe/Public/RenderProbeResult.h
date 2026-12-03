@@ -43,6 +43,21 @@ struct RENDERPROBE_API FRenderProbeMaterialStats
 	int32 InterpolatorScalars = 0;
 };
 
+USTRUCT(BlueprintType, meta = (ToolTip = "One written capture of a subject."))
+struct RENDERPROBE_API FRenderProbeCapture
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "RenderProbe", meta = (ToolTip = "Camera name."))
+	FString Camera;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "RenderProbe", meta = (ToolTip = "Moment of the timeline the capture shows, in seconds."))
+	double TimeSeconds = 0.0;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "RenderProbe", meta = (ToolTip = "Capture file path, <outputDir>/<item>__<camera>__f<moment index>.png."))
+	FString Image;
+};
+
 USTRUCT(BlueprintType, meta = (ToolTip = "Result for one subject."))
 struct RENDERPROBE_API FRenderProbeItemResult
 {
@@ -51,8 +66,11 @@ struct RENDERPROBE_API FRenderProbeItemResult
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "RenderProbe", meta = (ToolTip = "Subject name from the job."))
 	FString Name;
 
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "RenderProbe", meta = (ToolTip = "Capture file path per camera name."))
-	TMap<FString, FString> Images;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "RenderProbe", meta = (ToolTip = "Written captures, by moment and then by camera."))
+	TArray<FRenderProbeCapture> Captures;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "RenderProbe", meta = (ToolTip = "Sheet file path per camera name: every moment of the timeline in one image, in time order row by row. Written only when the timeline has more than one moment and every moment of that camera was captured."))
+	TMap<FString, FString> Sheets;
 
 	UPROPERTY(EditAnywhere, Category = "RenderProbe", meta = (ToolTip = "Where the exposure of this subject's captures came from. Absent when no capture of the subject was written."))
 	TOptional<ERenderProbeExposureSource> ExposureSource;
@@ -64,7 +82,7 @@ struct RENDERPROBE_API FRenderProbeItemResult
 	TArray<FRenderProbeDiagnostic> Diagnostics;
 };
 
-USTRUCT(BlueprintType, meta = (ToolTip = "Result of one comparison for one camera. Without a verdict, similar and the numbers are absent."))
+USTRUCT(BlueprintType, meta = (ToolTip = "Result of one comparison for one camera and moment. Without a verdict, similar and the numbers are absent."))
 struct RENDERPROBE_API FRenderProbeCompareResult
 {
 	GENERATED_BODY()
@@ -81,6 +99,9 @@ struct RENDERPROBE_API FRenderProbeCompareResult
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "RenderProbe", meta = (ToolTip = "Camera name."))
 	FString Camera;
 
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "RenderProbe", meta = (ToolTip = "Moment of the timeline the compared captures show, in seconds."))
+	double TimeSeconds = 0.0;
+
 	UPROPERTY(EditAnywhere, Category = "RenderProbe", meta = (ToolTip = "Whether the two captures are similar under the comparison's tolerance. Absent when no verdict could be made (nondeterministic capture or missing image)."))
 	TOptional<bool> Similar;
 
@@ -93,7 +114,7 @@ struct RENDERPROBE_API FRenderProbeCompareResult
 	UPROPERTY(EditAnywhere, Category = "RenderProbe", meta = (ToolTip = "Bounding box in pixels of the differing pixels, as {min, max} with max exclusive. Absent when no pixel differs or the difference image could not be written."))
 	TOptional<FIntRect> DiffBounds;
 
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "RenderProbe", meta = (ToolTip = "Path of the difference image, <outputDir>/diff/<compare>__<camera>.png. Empty when no pixel differs."))
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "RenderProbe", meta = (ToolTip = "Path of the difference image, <outputDir>/diff/<compare>__<camera>__f<moment index>.png. Empty when no pixel differs."))
 	FString DeltaImage;
 };
 

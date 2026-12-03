@@ -14,18 +14,24 @@
 #include "HAL/FileManager.h"
 #include "HAL/PlatformProcess.h"
 #include "HAL/PlatformTime.h"
+#include "ImageCore.h"
+#include "ImageUtils.h"
 #include "MaterialDomain.h"
-#include "MaterialShared.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialInterface.h"
+#include "MaterialShared.h"
+#include "Math/Box.h"
 #include "Misc/App.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Optional.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
+#include "NiagaraComponent.h"
+#include "NiagaraSystem.h"
 #include "RenderProbeCommandLineSwitches.h"
-#include "RenderProbeCompilationWait.h"
 #include "RenderProbeComparison.h"
+#include "RenderProbeCompilationWait.h"
+#include "RenderProbeContactSheet.h"
 #include "RenderProbeDiagnostic.h"
 #include "RenderProbeExposureSource.h"
 #include "RenderProbeJob.h"
@@ -33,9 +39,12 @@
 #include "RenderProbeJson.h"
 #include "RenderProbeLog.h"
 #include "RenderProbeMaterialStats.h"
+#include "RenderProbeNiagaraParameters.h"
+#include "RenderProbeNiagaraSetup.h"
 #include "RenderProbeOutputPaths.h"
 #include "RenderProbeProfile.h"
 #include "RenderProbeStage.h"
+#include "RenderProbeTimeline.h"
 #include "Templates/ValueOrError.h"
 #include "UObject/SoftObjectPath.h"
 
@@ -43,9 +52,17 @@ namespace RenderProbeRunnerLocal
 {
 	static constexpr TCHAR ObjectNameDelimiter = TEXT('.');
 	static constexpr const TCHAR* WriteResultStep = TEXT("writing result.json");
+	static constexpr const TCHAR* ReadSheetFrameStep = TEXT("reading a capture for the contact sheet");
+	static constexpr const TCHAR* WriteSheetStep = TEXT("writing the contact sheet");
 	static constexpr const TCHAR* RepeatCapturePrefix = TEXT("RenderProbeRepeat-");
 	static constexpr const TCHAR* RepeatCaptureExtension = TEXT(".png");
 	static constexpr const TCHAR* SceneMaterialPathSeparator = TEXT(", ");
+
+	struct FSlotMaterial
+	{
+		FString Key;
+		UMaterialInterface* Material = nullptr;
+	};
 
 	static bool CanRenderInThisProcess()
 	{
@@ -69,14 +86,50 @@ namespace RenderProbeRunnerLocal
 		return Names;
 	}
 
-	static FString FindCapture(const FRenderProbeResult& Result, const FString& ItemName, const FString& CameraName)
+	static FString FindCapture(const FRenderProbeResult& Result, const FString& ItemName, const FString& CameraName, const double TimeSeconds)
 	{
 		const FRenderProbeItemResult* Item = Result.Items.FindByPredicate([&ItemName](const FRenderProbeItemResult& Candidate)
 		{
 			return Candidate.Name.Equals(ItemName, ESearchCase::CaseSensitive);
 		});
-		const FString* Path = Item ? Item->Images.Find(CameraName) : nullptr;
-		return Path ? *Path : FString();
+		const FRenderProbeCapture* Capture = Item ? Item->Captures.FindByPredicate([&CameraName, TimeSeconds](const FRenderProbeCapture& Candidate)
+		{
+			return Candidate.Camera.Equals(CameraName, ESearchCase::CaseSensitive) && Candidate.TimeSeconds == TimeSeconds;
+		}) : nullptr;
+		return Capture ? Capture->Image : FString();
+	}
+
+	static TArray<FString> FindCameraCaptures(const FRenderProbeItemResult& Item, const FString& CameraName)
+	{
+		TArray<FString> Paths;
+		for (const FRenderProbeCapture& Capture : Item.Captures)
+		{
+			if (Capture.Camera.Equals(CameraName, ESearchCase::CaseSensitive))
+			{
+				Paths.Add(Capture.Image);
+			}
+		}
+		return Paths;
+	}
+
+	static void WriteSheet(const TArray<FString>& FramePaths, const FIntPoint SheetSize, const FString& CameraName, const FString& SheetPath,
+		FRenderProbeItemResult& OutItemResult)
+	{
+		TArray<FImage> Frames;
+		for (const FString& FramePath : FramePaths)
+		{
+			if (!FImageUtils::LoadImage(*FramePath, Frames.AddDefaulted_GetRef()))
+			{
+				OutItemResult.Diagnostics.Add(FRenderProbeDiagnostic::MakeOutputFailed(FramePath, ReadSheetFrameStep));
+				return;
+			}
+		}
+		if (!FImageUtils::SaveImageByExtension(*SheetPath, RenderProbeContactSheet::Make(Frames, SheetSize)))
+		{
+			OutItemResult.Diagnostics.Add(FRenderProbeDiagnostic::MakeOutputFailed(SheetPath, WriteSheetStep));
+			return;
+		}
+		OutItemResult.Sheets.Add(CameraName, SheetPath);
 	}
 
 	static FString FindRepeat(const TMap<FString, FString>& RepeatPathsByCapture, const FString& CapturePath)
@@ -97,24 +150,29 @@ namespace RenderProbeRunnerLocal
 
 	static void CompareCaptures(const FRenderProbeJob& Job, const TMap<FString, FString>& RepeatPathsByCapture, FRenderProbeResult& OutResult)
 	{
+		const TArray<double> Times = RenderProbeTimeline::GetTimes(Job.Timeline);
 		for (const FRenderProbeCompare& Compare : Job.Compare)
 		{
 			for (const FRenderProbeCamera& Camera : Job.Cameras)
 			{
-				FRenderProbeComparisonCaptures Captures;
-				Captures.A = FindCapture(OutResult, Compare.A, Camera.Name);
-				Captures.ARepeat = FindRepeat(RepeatPathsByCapture, Captures.A);
-				Captures.B = FindCapture(OutResult, Compare.B, Camera.Name);
-				Captures.BRepeat = FindRepeat(RepeatPathsByCapture, Captures.B);
-
-				FRenderProbeComparisonOutcome Outcome = RenderProbeComparison::Judge(Compare, Camera.Name, Captures,
-					RenderProbeOutputPaths::DiffPath(Job.OutputDir, Compare.Name, Camera.Name));
-				for (const FRenderProbeSubjectDiagnostic& SubjectDiagnostic : Outcome.SubjectDiagnostics)
+				for (int32 TimeIndex = 0; TimeIndex < Times.Num(); ++TimeIndex)
 				{
-					AddSubjectDiagnostic(SubjectDiagnostic, OutResult);
+					FRenderProbeComparisonCaptures Captures;
+					Captures.A = FindCapture(OutResult, Compare.A, Camera.Name, Times[TimeIndex]);
+					Captures.ARepeat = FindRepeat(RepeatPathsByCapture, Captures.A);
+					Captures.B = FindCapture(OutResult, Compare.B, Camera.Name, Times[TimeIndex]);
+					Captures.BRepeat = FindRepeat(RepeatPathsByCapture, Captures.B);
+
+					FRenderProbeComparisonOutcome Outcome = RenderProbeComparison::Judge(Compare, Camera.Name, Captures,
+						RenderProbeOutputPaths::DiffPath(Job.OutputDir, Compare.Name, Camera.Name, TimeIndex, Times.Num()));
+					Outcome.Result.TimeSeconds = Times[TimeIndex];
+					for (const FRenderProbeSubjectDiagnostic& SubjectDiagnostic : Outcome.SubjectDiagnostics)
+					{
+						AddSubjectDiagnostic(SubjectDiagnostic, OutResult);
+					}
+					OutResult.Diagnostics.Append(MoveTemp(Outcome.JobDiagnostics));
+					OutResult.Compare.Add(MoveTemp(Outcome.Result));
 				}
-				OutResult.Diagnostics.Append(MoveTemp(Outcome.JobDiagnostics));
-				OutResult.Compare.Add(MoveTemp(Outcome.Result));
 			}
 		}
 	}
@@ -220,20 +278,54 @@ namespace RenderProbeRunnerLocal
 		}
 	}
 
-	static bool ReportStillCompiling(const TArray<UMaterialInterface*>& SlotMaterials, const TSet<const FMaterialResource*>& StillCompiling, FRenderProbeItemResult& OutItemResult)
+	static bool ReportStillCompiling(UMaterialInterface* Material, const FString& SlotKey, const TSet<const FMaterialResource*>& StillCompiling,
+		FRenderProbeItemResult& OutItemResult)
+	{
+		const FMaterialResource* Resource = RenderProbeMaterialStats::FindResource(Material);
+		if (!Resource || !StillCompiling.Contains(Resource))
+		{
+			return false;
+		}
+		OutItemResult.Diagnostics.Add(FRenderProbeDiagnostic::Make(ERenderProbeDiagnosticKind::Timeout, SlotKey,
+			FString::Printf(TEXT("%s was still compiling when the wait limit passed; the subject was not captured"), *Material->GetPathName())));
+		return true;
+	}
+
+	static bool ReportStillCompiling(const TArray<UMaterialInterface*>& SlotMaterials, const TArray<UMaterialInterface*>& NiagaraMaterials,
+		const TSet<const FMaterialResource*>& StillCompiling, FRenderProbeItemResult& OutItemResult)
 	{
 		bool bAnyStillCompiling = false;
 		for (int32 SlotIndex = 0; SlotIndex < SlotMaterials.Num(); ++SlotIndex)
 		{
-			const FMaterialResource* Resource = RenderProbeMaterialStats::FindResource(SlotMaterials[SlotIndex]);
-			if (Resource && StillCompiling.Contains(Resource))
-			{
-				bAnyStillCompiling = true;
-				OutItemResult.Diagnostics.Add(FRenderProbeDiagnostic::Make(ERenderProbeDiagnosticKind::Timeout, LexToString(SlotIndex),
-					FString::Printf(TEXT("%s was still compiling when the wait limit passed; the subject was not captured"), *SlotMaterials[SlotIndex]->GetPathName())));
-			}
+			bAnyStillCompiling |= ReportStillCompiling(SlotMaterials[SlotIndex], LexToString(SlotIndex), StillCompiling, OutItemResult);
+		}
+		for (UMaterialInterface* Material : NiagaraMaterials)
+		{
+			bAnyStillCompiling |= ReportStillCompiling(Material, FString(), StillCompiling, OutItemResult);
 		}
 		return bAnyStillCompiling;
+	}
+
+	static void ReportNiagaraUnavailable(const ERenderProbeNiagaraUnavailable Unavailable, const TArray<FString>& EnvironmentNames, FRenderProbeResult& OutResult)
+	{
+		if (EnvironmentNames.IsEmpty())
+		{
+			return;
+		}
+		OutResult.Diagnostics.Add(FRenderProbeDiagnostic::Make(ERenderProbeDiagnosticKind::NiagaraUnavailable, FString(),
+			FString::Printf(TEXT("%s; these environment Niagara components were captured without being simulated: %s"),
+				RenderProbeNiagaraSetup::Describe(Unavailable), *FString::Join(EnvironmentNames, SceneMaterialPathSeparator))));
+	}
+
+	static void ReportInactiveEnvironmentNiagara(const TSet<FString>& InactiveNames, FRenderProbeResult& OutResult)
+	{
+		if (InactiveNames.IsEmpty())
+		{
+			return;
+		}
+		OutResult.Diagnostics.Add(FRenderProbeDiagnostic::Make(ERenderProbeDiagnosticKind::Timeout, FString(),
+			FString::Printf(TEXT("environment Niagara components were still not active when the wait limit passed; subjects were captured without them: %s"),
+				*FString::Join(InactiveNames.Array(), SceneMaterialPathSeparator))));
 	}
 
 	static void WaitForSceneMaterials(const TArray<UMaterialInterface*>& SceneMaterials, const double WaitDeadline, FRenderProbeResult& OutResult)
@@ -264,6 +356,25 @@ namespace RenderProbeRunnerLocal
 	}
 }
 
+struct URenderProbeRunner::FItemPlan
+{
+	const FRenderProbeItem* Item = nullptr;
+	TArray<RenderProbeRunnerLocal::FSlotMaterial> Slots;
+	UObject* Mesh = nullptr;
+	TArray<UMaterialInterface*> RenderMaterials;
+	UNiagaraSystem* Niagara = nullptr;
+	TArray<FRenderProbeNiagaraParameterValue> NiagaraParameters;
+	TOptional<FBox> NiagaraBounds;
+	TArray<UMaterialInterface*> NiagaraMaterials;
+
+	bool CanCapture() const
+	{
+		const bool bMeshReady = Item->Mesh.IsEmpty() || Mesh;
+		const bool bNiagaraReady = Item->Niagara.IsEmpty() || Niagara;
+		return bMeshReady && bNiagaraReady && (Mesh || Niagara);
+	}
+};
+
 FRenderProbeResult URenderProbeRunner::Run(const FRenderProbeJob& Job)
 {
 	FRenderProbeResult Result;
@@ -287,11 +398,15 @@ FRenderProbeResult URenderProbeRunner::Run(const FRenderProbeJob& Job)
 	TArray<FMaterialResource*> Resources;
 	for (const FItemPlan& Plan : Plans)
 	{
-		for (const FSlotMaterial& Slot : Plan.Slots)
+		for (const RenderProbeRunnerLocal::FSlotMaterial& Slot : Plan.Slots)
 		{
 			RenderProbeRunnerLocal::AddResource(Slot.Material, Resources);
 		}
 		for (UMaterialInterface* Material : Plan.RenderMaterials)
+		{
+			RenderProbeRunnerLocal::AddResource(Material, Resources);
+		}
+		for (UMaterialInterface* Material : Plan.NiagaraMaterials)
 		{
 			RenderProbeRunnerLocal::AddResource(Material, Resources);
 		}
@@ -323,7 +438,7 @@ FRenderProbeResult URenderProbeRunner::Run(const FRenderProbeJob& Job)
 		{
 			continue;
 		}
-		for (const FSlotMaterial& Slot : Plan.Slots)
+		for (const RenderProbeRunnerLocal::FSlotMaterial& Slot : Plan.Slots)
 		{
 			RenderProbeMaterialStats::Measure(Slot.Material, Slot.Key, StillCompiling, Result.Items[PlanIndex]);
 		}
@@ -453,8 +568,8 @@ void URenderProbeRunner::CaptureItems(const FRenderProbeJob& Job, const FRenderP
 	const TArray<FItemPlan>& Plans, const TSet<const FMaterialResource*>& StillCompiling, const double WaitDeadline, TMap<FString, FString>& OutRepeatPathsByCapture,
 	FRenderProbeResult& OutResult)
 {
-	const bool bAnyMesh = Algo::AnyOf(Plans, [](const FItemPlan& Plan) { return Plan.Mesh != nullptr; });
-	if (!bAnyMesh || Job.Cameras.IsEmpty())
+	const bool bAnyCapture = Algo::AnyOf(Plans, [](const FItemPlan& Plan) { return Plan.CanCapture(); });
+	if (!bAnyCapture || Job.Cameras.IsEmpty())
 	{
 		return;
 	}
@@ -465,7 +580,7 @@ void URenderProbeRunner::CaptureItems(const FRenderProbeJob& Job, const FRenderP
 		return;
 	}
 
-	FRenderProbeStage Stage(Settings, Assets, Job.Resolution, Job.TimeSeconds);
+	FRenderProbeStage Stage(Settings, Assets, Job.Resolution, Job.Timeline.SimulationStepSeconds);
 	if (!Stage.HasRenderScene())
 	{
 		RenderProbeRunnerLocal::ReportRenderingUnavailable(
@@ -484,60 +599,138 @@ void URenderProbeRunner::CaptureItems(const FRenderProbeJob& Job, const FRenderP
 			TEXT("assets were still compiling when the wait limit passed before the sky light capture; the rig and environment levels were captured as they were")));
 	}
 	Stage.UpdateEnvironmentCaptures();
+	const TOptional<ERenderProbeNiagaraUnavailable> NiagaraUnavailable = Stage.GetNiagaraUnavailable();
+	if (NiagaraUnavailable.IsSet())
+	{
+		RenderProbeRunnerLocal::ReportNiagaraUnavailable(NiagaraUnavailable.GetValue(), Stage.GetEnvironmentNiagaraNames(), OutResult);
+	}
 
+	const TArray<double> Times = RenderProbeTimeline::GetTimes(Job.Timeline);
 	const TSet<FString> ComparedItemNames = RenderProbeRunnerLocal::CollectComparedItemNames(Job);
+	TSet<FString> InactiveEnvironmentNiagara;
 	for (int32 PlanIndex = 0; PlanIndex < Plans.Num(); ++PlanIndex)
 	{
 		const FItemPlan& Plan = Plans[PlanIndex];
-		if (!Plan.Mesh)
+		if (!Plan.CanCapture())
 		{
 			continue;
 		}
 		const bool bCompared = ComparedItemNames.Contains(Plan.Item->Name);
 		FRenderProbeItemResult& ItemResult = OutResult.Items[PlanIndex];
-		if (RenderProbeRunnerLocal::ReportStillCompiling(Plan.RenderMaterials, StillCompiling, ItemResult))
+		if (Plan.Niagara && NiagaraUnavailable.IsSet())
+		{
+			ItemResult.Diagnostics.Add(FRenderProbeDiagnostic::Make(ERenderProbeDiagnosticKind::NiagaraUnavailable, FString(),
+				FString::Printf(TEXT("%s; the subject was not captured"), RenderProbeNiagaraSetup::Describe(NiagaraUnavailable.GetValue()))));
+			continue;
+		}
+		if (RenderProbeRunnerLocal::ReportStillCompiling(Plan.RenderMaterials, Plan.NiagaraMaterials, StillCompiling, ItemResult))
 		{
 			continue;
 		}
-
-		UMeshComponent* Subject = Stage.PlaceSubject(*Plan.Mesh, Plan.RenderMaterials, Plan.Item->Transform);
-		RenderProbeRunnerLocal::ReportDefaultMaterials(*Subject, Plan.Mesh->IsA<USkeletalMesh>(), ItemResult);
-		for (const FRenderProbeCamera& Camera : Job.Cameras)
+		if (Plan.Niagara && !RenderProbeCompilationWait::WaitForNiagaraSystem(*Plan.Niagara, WaitDeadline))
 		{
-			const FString CapturePath = RenderProbeOutputPaths::CapturePath(Job.OutputDir, Plan.Item->Name, Camera.Name);
-			TValueOrError<ERenderProbeExposureSource, FRenderProbeDiagnostic> Captured = Stage.Capture(*Subject, Camera, CapturePath);
-			if (Captured.HasError())
-			{
-				ItemResult.Diagnostics.Add(Captured.StealError());
-				continue;
-			}
-			ItemResult.Images.Add(Camera.Name, CapturePath);
-			ItemResult.ExposureSource = Captured.GetValue();
-			if (!bCompared)
-			{
-				continue;
-			}
+			ItemResult.Diagnostics.Add(FRenderProbeDiagnostic::Make(ERenderProbeDiagnosticKind::Timeout, FString(),
+				FString::Printf(TEXT("%s was still compiling when the wait limit passed; the subject was not captured"), *Plan.Niagara->GetPathName())));
+			continue;
+		}
 
-			const FString RepeatPath = FPaths::CreateTempFilename(FPlatformProcess::UserTempDir(),
-				RenderProbeRunnerLocal::RepeatCapturePrefix, RenderProbeRunnerLocal::RepeatCaptureExtension);
-			TValueOrError<ERenderProbeExposureSource, FRenderProbeDiagnostic> Repeated = Stage.Capture(*Subject, Camera, RepeatPath);
-			if (Repeated.HasValue())
+		FRenderProbeSubjectSource Source;
+		Source.Mesh = Plan.Mesh;
+		Source.SlotMaterials = Plan.RenderMaterials;
+		Source.Niagara = Plan.Niagara;
+		Source.NiagaraParameters = Plan.NiagaraParameters;
+		Source.NiagaraBounds = Plan.NiagaraBounds;
+		Source.Visibility = Plan.Item->NiagaraVisibility;
+		Source.Transform = Plan.Item->Transform;
+		const FRenderProbeSubject Subject = Stage.PlaceSubject(Source);
+		if (Subject.Mesh)
+		{
+			RenderProbeRunnerLocal::ReportDefaultMaterials(*Subject.Mesh, Plan.Mesh->IsA<USkeletalMesh>(), ItemResult);
+		}
+		Stage.BeginTimeline();
+		const TArray<const UNiagaraComponent*> Inactive = Stage.WaitForNiagaraActivation(WaitDeadline);
+		bool bSubjectInactive = false;
+		for (const UNiagaraComponent* Component : Inactive)
+		{
+			if (Component == Subject.Niagara)
 			{
-				OutRepeatPathsByCapture.Add(CapturePath, RepeatPath);
+				bSubjectInactive = true;
 			}
 			else
 			{
-				ItemResult.Diagnostics.Add(Repeated.StealError());
+				InactiveEnvironmentNiagara.Add(Component->GetPathName());
 			}
 		}
-		Stage.RemoveSubject(*Subject);
+		if (bSubjectInactive)
+		{
+			ItemResult.Diagnostics.Add(FRenderProbeDiagnostic::Make(ERenderProbeDiagnosticKind::Timeout, FString(),
+				FString::Printf(TEXT("%s was still not active when the wait limit passed; the subject was not captured"), *Plan.Niagara->GetPathName())));
+			Stage.RemoveSubject(Subject);
+			continue;
+		}
+
+		for (int32 TimeIndex = 0; TimeIndex < Times.Num(); ++TimeIndex)
+		{
+			Stage.SetTime(Times[TimeIndex]);
+			for (const FRenderProbeCamera& Camera : Job.Cameras)
+			{
+				const FString CapturePath = RenderProbeOutputPaths::CapturePath(Job.OutputDir, Plan.Item->Name, Camera.Name, TimeIndex, Times.Num());
+				TValueOrError<ERenderProbeExposureSource, FRenderProbeDiagnostic> Captured = Stage.Capture(Subject, Camera, CapturePath);
+				if (Captured.HasError())
+				{
+					ItemResult.Diagnostics.Add(Captured.StealError());
+					continue;
+				}
+				FRenderProbeCapture& Capture = ItemResult.Captures.AddDefaulted_GetRef();
+				Capture.Camera = Camera.Name;
+				Capture.TimeSeconds = Times[TimeIndex];
+				Capture.Image = CapturePath;
+				ItemResult.ExposureSource = Captured.GetValue();
+				if (!bCompared)
+				{
+					continue;
+				}
+
+				const FString RepeatPath = FPaths::CreateTempFilename(FPlatformProcess::UserTempDir(),
+					RenderProbeRunnerLocal::RepeatCapturePrefix, RenderProbeRunnerLocal::RepeatCaptureExtension);
+				TValueOrError<ERenderProbeExposureSource, FRenderProbeDiagnostic> Repeated = Stage.Capture(Subject, Camera, RepeatPath);
+				if (Repeated.HasValue())
+				{
+					OutRepeatPathsByCapture.Add(CapturePath, RepeatPath);
+				}
+				else
+				{
+					ItemResult.Diagnostics.Add(Repeated.StealError());
+				}
+			}
+		}
+
+		if (Times.Num() > 1)
+		{
+			for (const FRenderProbeCamera& Camera : Job.Cameras)
+			{
+				const TArray<FString> FramePaths = RenderProbeRunnerLocal::FindCameraCaptures(ItemResult, Camera.Name);
+				if (FramePaths.Num() == Times.Num())
+				{
+					RenderProbeRunnerLocal::WriteSheet(FramePaths, Job.Resolution, Camera.Name,
+						RenderProbeOutputPaths::SheetPath(Job.OutputDir, Plan.Item->Name, Camera.Name), ItemResult);
+				}
+			}
+		}
+		Stage.RemoveSubject(Subject);
 	}
+	RenderProbeRunnerLocal::ReportInactiveEnvironmentNiagara(InactiveEnvironmentNiagara, OutResult);
 }
 
 URenderProbeRunner::FItemPlan URenderProbeRunner::PlanItem(const FRenderProbeItem& Item, FRenderProbeItemResult& OutItemResult)
 {
 	FItemPlan Plan;
 	Plan.Item = &Item;
+
+	if (!Item.Niagara.IsEmpty())
+	{
+		PlanNiagara(Item, Plan, OutItemResult);
+	}
 
 	if (Item.Mesh.IsEmpty())
 	{
@@ -554,6 +747,33 @@ URenderProbeRunner::FItemPlan URenderProbeRunner::PlanItem(const FRenderProbeIte
 	}
 	PlanMeshSlots(Item, *Mesh, Plan, OutItemResult);
 	return Plan;
+}
+
+void URenderProbeRunner::PlanNiagara(const FRenderProbeItem& Item, FItemPlan& OutPlan, FRenderProbeItemResult& OutItemResult)
+{
+	UObject* Asset = LoadAsset(Item.Niagara);
+	UNiagaraSystem* System = Cast<UNiagaraSystem>(Asset);
+	if (!System)
+	{
+		const FString Detail = Asset
+			? FString::Printf(TEXT("'%s' is not a Niagara system"), *Item.Niagara)
+			: FString::Printf(TEXT("Niagara system '%s' does not exist"), *Item.Niagara);
+		OutItemResult.Diagnostics.Add(FRenderProbeDiagnostic::Make(ERenderProbeDiagnosticKind::MissingAsset, FString(), Detail));
+		return;
+	}
+
+	TValueOrError<TArray<FRenderProbeNiagaraParameterValue>, FRenderProbeDiagnostic> Parameters = RenderProbeNiagaraParameters::Resolve(
+		*System, *Item.NiagaraParameters.JsonObject, [this](const FString& Path) { return LoadAsset(Path); });
+	if (Parameters.HasError())
+	{
+		OutItemResult.Diagnostics.Add(Parameters.StealError());
+		return;
+	}
+
+	OutPlan.Niagara = System;
+	OutPlan.NiagaraParameters = Parameters.StealValue();
+	OutPlan.NiagaraBounds = RenderProbeNiagaraSetup::ChooseFitBounds(RenderProbeNiagaraSetup::ReadBoundsSources(Item.NiagaraBounds, *System));
+	OutPlan.NiagaraMaterials = RenderProbeNiagaraSetup::CollectMaterials(*System);
 }
 
 void URenderProbeRunner::PlanMeshSlots(const FRenderProbeItem& Item, UObject& Mesh, FItemPlan& OutPlan, FRenderProbeItemResult& OutItemResult)

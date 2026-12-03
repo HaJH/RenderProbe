@@ -28,6 +28,10 @@
 	],
 	"Plugins": [
 		{
+			"Name": "Niagara",
+			"Enabled": true
+		},
+		{
 			"Name": "ToolsetRegistry",
 			"Enabled": true,
 			"Optional": true

@@ -29,6 +29,7 @@ static constexpr float BodyRadius = 1.f;
 static constexpr double BoundsTolerance = 0.01;
 static constexpr int32 SmallResolutionX = 64;
 static constexpr int32 SmallResolutionY = 48;
+static constexpr double SimulationStepSeconds = 1.0 / 60.0;
 
 static UPhysicsAsset* MakeSmallBodyPhysicsAsset(const USkeletalMesh& Mesh)
 {
@@ -54,8 +55,11 @@ TEST_CLASS(RenderProbeSkeletalBounds, "RenderProbe.Integration.Capture")
 		USkeletalMesh* Mesh = LoadObject<USkeletalMesh>(nullptr, SkeletalCubePath);
 		ASSERT_THAT(IsNotNull(Mesh));
 
-		FRenderProbeStage Stage(FRenderProbeProfileSettings(), FRenderProbeStageAssets(), FIntPoint(SmallResolutionX, SmallResolutionY), 0.0);
-		USkeletalMeshComponent* Subject = Cast<USkeletalMeshComponent>(Stage.PlaceSubject(*Mesh, {}, FRenderProbeTransform()));
+		FRenderProbeStage Stage(FRenderProbeProfileSettings(), FRenderProbeStageAssets(), FIntPoint(SmallResolutionX, SmallResolutionY), SimulationStepSeconds);
+		FRenderProbeSubjectSource Source;
+		Source.Mesh = Mesh;
+		const FRenderProbeSubject Placed = Stage.PlaceSubject(Source);
+		USkeletalMeshComponent* Subject = Cast<USkeletalMeshComponent>(Placed.Mesh);
 		ASSERT_THAT(IsNotNull(Subject));
 
 		const TStrongObjectPtr<UPhysicsAsset> Physics(MakeSmallBodyPhysicsAsset(*Mesh));
@@ -70,7 +74,7 @@ TEST_CLASS(RenderProbeSkeletalBounds, "RenderProbe.Integration.Capture")
 		ASSERT_THAT(IsTrue(BodyBox.GetExtent().GetMax() < MeshBounds.BoxExtent.GetMax()));
 
 		const FBoxSphereBounds SubjectBounds = Subject->Bounds;
-		Stage.RemoveSubject(*Subject);
+		Stage.RemoveSubject(Placed);
 		ASSERT_THAT(IsTrue(SubjectBounds.Origin.Equals(MeshBounds.Origin, BoundsTolerance)));
 		ASSERT_THAT(IsTrue(SubjectBounds.BoxExtent.Equals(MeshBounds.BoxExtent, BoundsTolerance)));
 		ASSERT_THAT(IsNear(MeshBounds.SphereRadius, SubjectBounds.SphereRadius, BoundsTolerance));

@@ -3,6 +3,8 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "JsonObjectWrapper.h"
+#include "Math/Box.h"
 #include "Math/IntPoint.h"
 #include "Math/Rotator.h"
 #include "Math/Vector.h"
@@ -40,7 +42,33 @@ struct RENDERPROBE_API FRenderProbeProfileSource
 	TOptional<FRenderProbeProfileSettings> Settings;
 };
 
-USTRUCT(BlueprintType, meta = (ToolTip = "A camera every subject with a mesh is captured from."))
+UENUM(BlueprintType, meta = (ToolTip = "How the captures of a subject draw Niagara systems: the subject's own and those of the environment levels."))
+enum class ERenderProbeNiagaraVisibility : uint8
+{
+	Include UMETA(ToolTip = "Niagara systems are drawn with the rest of the scene."),
+	Exclude UMETA(ToolTip = "Niagara systems are not drawn."),
+	Only UMETA(ToolTip = "Only Niagara systems are drawn among the scene's primitives. The sky atmosphere, lights and sky light are not primitives, so the sky and the lighting stay."),
+};
+
+USTRUCT(BlueprintType, meta = (ToolTip = "The moments a job captures: from startSeconds to endSeconds (both included) every stepSeconds. Niagara systems advance from 0 in ticks of simulationStepSeconds, and materials read the same time."))
+struct RENDERPROBE_API FRenderProbeTimeline
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RenderProbe", meta = (ClampMin = "0", ToolTip = "First moment in seconds. Must be finite, not negative, and a whole multiple of simulationStepSeconds."))
+	double StartSeconds = 0.0;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RenderProbe", meta = (ClampMin = "0", ToolTip = "Last moment in seconds. Must not be less than startSeconds. Equal to startSeconds means one moment, and stepSeconds is not read."))
+	double EndSeconds = 0.0;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RenderProbe", meta = (ClampMin = "0", ToolTip = "Seconds between moments. When endSeconds is greater than startSeconds, must be positive, endSeconds - startSeconds must be a whole multiple of it, and every moment must be a whole multiple of simulationStepSeconds."))
+	double StepSeconds = 0.0;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RenderProbe", meta = (ClampMin = "0", ToolTip = "Seconds of one Niagara simulation tick. Must be positive. Defaults to 1/60."))
+	double SimulationStepSeconds = 1.0 / 60.0;
+};
+
+USTRUCT(BlueprintType, meta = (ToolTip = "A camera every subject with a mesh or a Niagara system is captured from."))
 struct RENDERPROBE_API FRenderProbeCamera
 {
 	GENERATED_BODY()
@@ -67,16 +95,28 @@ struct RENDERPROBE_API FRenderProbeCamera
 	FRotator Rotation = FRotator::ZeroRotator;
 };
 
-USTRUCT(BlueprintType, meta = (ToolTip = "A subject: a mesh with material overrides, or materials alone for statistics."))
+USTRUCT(BlueprintType, meta = (ToolTip = "A subject: a mesh with material overrides, a Niagara system, both, or materials alone for statistics."))
 struct RENDERPROBE_API FRenderProbeItem
 {
 	GENERATED_BODY()
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RenderProbe", meta = (ToolTip = "Subject name. Only A-Z, a-z, 0-9, '_' and '-'; must not contain '__'; unique among items. Captures are written to <outputDir>/<item>__<camera>.png."))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RenderProbe", meta = (ToolTip = "Subject name. Only A-Z, a-z, 0-9, '_' and '-'; must not contain '__'; unique among items. Captures are written to <outputDir>/<item>__<camera>__f<moment index>.png, and with more than one moment the sheet to <outputDir>/<item>__<camera>__sheet.png."))
 	FString Name;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RenderProbe", meta = (ToolTip = "Static or skeletal mesh asset path. Skeletal meshes are shown in reference pose. Empty means no mesh: nothing is rendered, stats must be true, and the item cannot be a compare target."))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RenderProbe", meta = (ToolTip = "Static or skeletal mesh asset path. Skeletal meshes are shown in reference pose. Empty means no mesh. Without a mesh and a Niagara system nothing is rendered, stats must be true, and the item cannot be a compare target."))
 	FString Mesh;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RenderProbe", meta = (ToolTip = "Niagara system asset path, placed like the mesh. Empty means no Niagara system."))
+	FString Niagara;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RenderProbe", meta = (ToolTip = "Any JSON object: Niagara user parameter name (with or without 'User.') to value. Numbers for float and int (whole), true or false for bool, arrays of numbers for vec2, vec3, vec4, position (3) and color (linear RGB or RGBA), an entry name or a number for an enum, and an asset path for material, static mesh, texture and object parameters. A missing name or a value of the wrong type leaves the subject uncaptured with an InvalidNiagaraParameter diagnostic."))
+	FJsonObjectWrapper NiagaraParameters;
+
+	UPROPERTY(EditAnywhere, Category = "RenderProbe", meta = (ToolTip = "Box a fitBounds camera frames for the Niagara system, as {min, max} in centimeters relative to the subject's placement. Absent means the system's fixed bounds, or else the union of its emitters' fixed bounds when every emitter has them."))
+	TOptional<FBox> NiagaraBounds;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RenderProbe", meta = (ToolTip = "How this subject's captures draw Niagara systems, the subject's own and those of the environment levels."))
+	ERenderProbeNiagaraVisibility NiagaraVisibility = ERenderProbeNiagaraVisibility::Include;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RenderProbe", meta = (ToolTip = "Material asset paths. With a mesh, the key is a slot index or slot name and the material overrides that slot. Without a mesh, the key is a label used in the result."))
 	TMap<FString, FString> Materials;
@@ -88,18 +128,18 @@ struct RENDERPROBE_API FRenderProbeItem
 	bool bStats = false;
 };
 
-USTRUCT(BlueprintType, meta = (ToolTip = "A comparison of two subjects' captures, per camera."))
+USTRUCT(BlueprintType, meta = (ToolTip = "A comparison of two subjects' captures, per camera and moment."))
 struct RENDERPROBE_API FRenderProbeCompare
 {
 	GENERATED_BODY()
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RenderProbe", meta = (ToolTip = "Comparison name. Only A-Z, a-z, 0-9, '_' and '-'; must not contain '__'; unique among comparisons. Difference images are written to <outputDir>/diff/<compare>__<camera>.png."))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RenderProbe", meta = (ToolTip = "Comparison name. Only A-Z, a-z, 0-9, '_' and '-'; must not contain '__'; unique among comparisons. Difference images are written to <outputDir>/diff/<compare>__<camera>__f<moment index>.png."))
 	FString Name;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RenderProbe", meta = (ToolTip = "Name of the first subject. Must be an item with a mesh."))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RenderProbe", meta = (ToolTip = "Name of the first subject. Must be an item with a mesh or a Niagara system."))
 	FString A;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RenderProbe", meta = (ToolTip = "Name of the second subject. Must be an item with a mesh."))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RenderProbe", meta = (ToolTip = "Name of the second subject. Must be an item with a mesh or a Niagara system."))
 	FString B;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RenderProbe", meta = (ToolTip = "Tolerance preset used for this comparison and for its determinism check."))
@@ -123,10 +163,10 @@ struct RENDERPROBE_API FRenderProbeJob
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RenderProbe", meta = (ClampMin = "0", ToolTip = "Upper limit in seconds for waiting on shader compilation and streaming. Past it, the affected work is skipped with a timeout diagnostic."))
 	double WaitTimeoutSeconds = 600.0;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RenderProbe", meta = (ClampMin = "0", ToolTip = "Time in seconds that materials read in every capture of this job: the game time and real time of the Time material expression. Defaults to 0. Must be finite and not negative."))
-	double TimeSeconds = 0.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RenderProbe", meta = (ToolTip = "Moments every subject is captured at. Defaults to one moment at 0 seconds."))
+	FRenderProbeTimeline Timeline;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RenderProbe", meta = (ToolTip = "Cameras every subject with a mesh is captured from."))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RenderProbe", meta = (ToolTip = "Cameras every subject with a mesh or a Niagara system is captured from."))
 	TArray<FRenderProbeCamera> Cameras;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RenderProbe", meta = (ToolTip = "Subjects."))
